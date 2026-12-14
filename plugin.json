@@ -1,10 +1,9 @@
 {
   "id": "ai-assistant",
   "name": "@name",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "api": 1,
   "author": "Vela Slicer.NET",
-  "license": "AGPL-3.0",
   "description": "@description",
   "strings": {
     "zh_CN": "i18n/zh_CN.json",
