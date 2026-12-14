@@ -1,0 +1,39 @@
+{
+  "id": "ai-assistant",
+  "name": "@name",
+  "version": "0.4.9",
+  "api": 1,
+  "author": "Vela Slicer.NET",
+  "license": "AGPL-3.0",
+  "description": "@description",
+  "strings": {
+    "zh_CN": "i18n/zh_CN.json",
+    "zh_TW": "i18n/zh_TW.json",
+    "en": "i18n/en.json"
+  },
+  "entry": "main.py",
+  "components": [
+    {
+      "type": "viewport-button@1",
+      "id": "ai-chat",
+      "icon": "icons/ai.svg",
+      "tooltip": "@ai_assistant",
+      "pages": [
+        "prepare",
+        "preview"
+      ],
+      "order": 100,
+      "popup": {
+        "title": "@ai_assistant",
+        "layout": "ui/chat.xml",
+        "width": 420,
+        "height": 620,
+        "min_width": 340,
+        "min_height": 400,
+        "resizable": true,
+        "draggable": true,
+        "remember": true
+      }
+    }
+  ]
+}

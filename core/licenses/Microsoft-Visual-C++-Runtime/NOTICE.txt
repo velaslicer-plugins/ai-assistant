@@ -1,0 +1,13 @@
+Microsoft Visual C++ runtime
+
+Files: concrt140.dll, msvcp140_1.dll, msvcp140_2.dll, msvcp140_atomic_wait.dll, msvcp140_codecvt_ids.dll, msvcp140.dll, vcruntime140_1.dll, vcruntime140.dll
+Version: 14.52.37029.0
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+These files are Microsoft's Visual C++ runtime, copied unmodified from the Visual Studio redistribution folder
+VC\Redist\MSVC\<version>\x64\Microsoft.VC145.CRT and distributed with this program as Distributable Code under the
+Microsoft Software License Terms for Visual Studio (Distributable List: https://aka.ms/vs/18/redistribution). They are
+not covered by this program's licence (AGPL-3.0); Microsoft's licence terms for the Microsoft Visual C++ 2015-2022
+runtime apply to them. The same runtime is available from Microsoft as the Visual C++ Redistributable:
+https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

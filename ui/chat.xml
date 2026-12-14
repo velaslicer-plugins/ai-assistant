@@ -1,0 +1,3 @@
+<Popup title="@ai_assistant" on_open="opened" on_close="closed">
+  <WebView id="chat" html="ui/chat.html" profile="own" on_message="message" run="queue" />
+</Popup>
