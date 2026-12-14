@@ -1,6 +1,6 @@
 # AI assistant
 
-A plugin for [Vela Slicer.NET](https://github.com/blivenwei/VELA-SLICER). Change a model by talking to it next to the 3D view: paint from a sentence, paint like a photo, resize or stretch. Every change is previewed first and can be undone; it can never start a print. Signs in with your own ChatGPT account (through OpenAI's Codex).
+A plugin for [Vela Slicer.NET](https://github.com/blivenwei/VELA-SLICER). **Early preview, still in development.** Today it paints models: talk to it next to the 3D view to paint from a sentence or like a photo. It signs in only with your own ChatGPT account (through OpenAI's Codex). More is on the way, such as changing a model's shape and assembling parts from several plates into one model after a reference picture. Every change is previewed first and can be undone; it can never start a print.
 
 ## Install
 
@@ -24,7 +24,7 @@ The plugin folder is normally `%APPDATA%\Vela Slicer.NET\plugins`; with a `data_
 
 # AI 助手
 
-[Vela Slicer.NET](https://github.com/blivenwei/VELA-SLICER) 的插件。在 3D 视图旁用说话的方式改模型：一句话上色、照照片上色、改尺寸或局部拉伸。每次改动先预览、可撤销，不能开始打印。用你自己的 ChatGPT 账号登录（经 OpenAI 的 Codex）。
+[Vela Slicer.NET](https://github.com/blivenwei/VELA-SLICER) 的插件。**尝鲜版，还在开发中。** 目前只做模型上色：在 3D 视图旁用说话的方式一句话上色、照照片上色。只支持用你自己的 ChatGPT 账号登录（经 OpenAI 的 Codex）。其他功能还在添加，比如改模型的形状、按效果图把多个盘的零件拼成一个模型。每次改动先预览、可撤销，不能开始打印。
 
 ## 安装
 

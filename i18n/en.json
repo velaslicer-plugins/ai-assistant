@@ -1,6 +1,6 @@
 {
   "name": "AI assistant",
-  "description": "Adjust the model in the 3D view by chatting with the Codex installed on this computer, e.g. colour it like a picture. Every change asks you first and can be undone; it cannot use the network, files or the printer.",
+  "description": "Early preview, still in development: paint the model in the 3D view by chatting, e.g. colour it like a picture. Signs in with a ChatGPT account only (through the Codex installed on this computer); changing shapes and more are on the way. Every change asks you first and can be undone; it cannot use the network, files or the printer.",
   "ai_assistant": "AI assistant",
   "new_chat": "New chat",
   "close": "Close",
