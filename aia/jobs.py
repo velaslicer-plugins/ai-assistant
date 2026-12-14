@@ -3,6 +3,7 @@ when the plugin stops it or when the app ends (the handle closes with the proces
 
 import ctypes
 import os
+import threading
 from ctypes import wintypes
 
 _JobObjectExtendedLimitInformation = 9
@@ -32,6 +33,7 @@ class Job:
 
     def __init__(self):
         self.handle = None
+        self._lock = threading.Lock()
         if os.name != "nt":
             return
         k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -60,9 +62,10 @@ class Job:
             self._k.CloseHandle(wintypes.HANDLE(proc))
 
     def kill(self):
-        """Ends every process of the job and closes it."""
-        if not self.handle:
+        """Ends every process of the job and closes it (once, also when two threads ask at the same time)."""
+        with self._lock:
+            handle, self.handle = self.handle, None
+        if not handle:
             return
-        self._k.TerminateJobObject(wintypes.HANDLE(self.handle), 1)
-        self._k.CloseHandle(wintypes.HANDLE(self.handle))
-        self.handle = None
+        self._k.TerminateJobObject(wintypes.HANDLE(handle), 1)
+        self._k.CloseHandle(wintypes.HANDLE(handle))

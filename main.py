@@ -393,6 +393,8 @@ class Conversation:
         with self.lock:
             if self.client is not None and not self.client.closed:
                 return self.client
+        if getattr(self.app, "stopping", False):
+            raise Need("failed: the assistant is being unloaded")
         codex = self.app.codex_path()
         self.app.prepare_home()
         argv = [codex]
@@ -444,6 +446,12 @@ class Conversation:
             core.stop()
         if job is not None:
             job.kill()
+
+    def processes(self):
+        """(job, [processes]) of this chat now: what shutdown kills when stop_client does not end them in time."""
+        with self.lock:
+            procs = [x.proc for x in (self.client, self.core) if x is not None and getattr(x, "proc", None) is not None]
+            return self.job, procs
 
     def _on_exit(self, code, stderr):
         with self.lock:
@@ -847,6 +855,8 @@ class Conversation:
         exe = self.app.core_exe()
         if not exe:
             return {"ok": False, "error": {"code": "core_missing", "message": "the assistant core is not installed"}}
+        if getattr(self.app, "stopping", False):
+            return {"ok": False, "error": {"code": "core_stopped", "message": "the assistant is being unloaded"}}
         with self.lock:
             if self.core is None or self.core.proc.poll() is not None:
                 env = dict(os.environ)
@@ -1077,6 +1087,7 @@ class Assistant:
         self._log = None
         self._package = ""
         self.lang = "zh"         # the UI language: zh, zh_TW or en (the app reports zh / en; see ui_language)
+        self.stopping = False    # on_unload ran: no Codex or core starts any more
 
     def setup(self, ctx):
         with self.lock:
@@ -1229,6 +1240,39 @@ class Assistant:
             self.found = None
         ctx.storage.set("settings", self.settings)
 
+    def shutdown(self, wait=2.0):
+        """on_unload: every chat's Codex app-server and assistant core end, so no process of this version outlives it (and
+        its folder can be deleted). Each chat stops as "new chat" does, all at once; what is still running after wait
+        seconds is killed (its job, then the processes themselves)."""
+        with self.lock:
+            self.stopping = True
+            conversations = list(self.conversations.values())
+            self.conversations.clear()
+        held = [conv.processes() for conv in conversations]
+
+        def stop(conv):
+            try:
+                conv.stop()
+            except Exception as ex:  # never keeps the others from stopping
+                self.log("stop on unload: %r" % (ex,))
+            conv.stop_client()
+
+        threads = [threading.Thread(target=stop, args=(conv,), name="ai-unload", daemon=True) for conv in conversations]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + wait
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+        for job, procs in held:
+            if job is not None:
+                job.kill()
+            for proc in procs:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
     def closed(self, workspace):
         with self.lock:
             conv = self.conversations.pop(workspace, None)
@@ -1238,6 +1282,11 @@ class Assistant:
 
 
 APP = Assistant()
+
+
+def on_unload():
+    """Called by the app before it unloads this version (turned off, reloaded, updated, removed) and when it quits."""
+    APP.shutdown()
 
 
 def _strings(ctx):
