@@ -47,8 +47,8 @@ TOOLS = {
         "directly; a preview is written only when the user presses Apply on its card.", "preview"),
     "undo_step": ("undo", True, {
         "type": "object", "additionalProperties": False,
-        "properties": {"step": {"type": "string", "pattern": "^s[0-9]{1,6}$", "description": "The step to undo, e.g. s3; default the last."},
-                       "force": {"type": "boolean", "description": "Undo even when the colours were changed again after that step."}}},
+        "properties": {"step": {"type": "string", "pattern": "^[sa][0-9]{1,6}$", "description": "The step to undo, e.g. s3 or a2; default the last."},
+                       "force": {"type": "boolean", "description": "Undo even when the colours (or the project) were changed again after that step."}}},
         "Undo a step made by these actions.", None),
     # Adjusting the model: the same "preview first or finish directly" card as paint.
     "resize": ("resize", True, {
@@ -199,6 +199,63 @@ TOOLS = {
         "doubtful as it suggested (check.refine), shown as a preview with a new check against the photo.", "refine"),
 }
 
+_DIRS = ["+x", "-x", "+y", "-y", "+z", "-z"]
+# Assemble parts from several plates after a picture (D-PLG-006 29): find_parts reads everything (read only, its pictures
+# go to the model), assemble_parts takes the model's plan (the "preview first or finish directly" card), remove_parts
+# deletes the parts the assembly left over (its card asks "delete or keep", delete first).
+PLAN = {
+    "type": "object", "additionalProperties": False, "required": ["groups"],
+    "properties": {"groups": {"type": "array", "minItems": 1, "maxItems": 24, "description": "The groups, the first one is placed first.",
+                              "items": {
+        "type": "object", "additionalProperties": False, "required": ["name", "parts"],
+        "properties": {
+            "name": {"type": "string", "maxLength": 40, "description": "A short name, used by beside and point_to."},
+            "kind": {"type": "string", "enum": ["stack", "join", "single", "free"],
+                     "description": "stack: round parts bottom to top on one vertical axis (screw joints, rings and clips at "
+                                    "their joints in order); join: halves cut with connector holes plus their dowels; single: "
+                                    "one object; free: objects at a given offset (no fitting found for them)."},
+            "parts": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+                "type": "object", "additionalProperties": False, "required": ["object"],
+                "properties": {"object": {"type": "integer", "minimum": 0, "maximum": 100000},
+                               "up": {"type": "string", "enum": _DIRS, "description": "stack: which of the part's current directions "
+                                                                                     "(as drawn on the parts picture) points up; -z turns it over."},
+                               "point_to": {"type": "string", "maxLength": 40, "description": "stack: turn the part so its side "
+                                                                                             "feature (a pin, a clip) points at this group."}}}},
+            "up": {"type": "string", "enum": _DIRS, "description": "single / free / join: which current direction points up."},
+            "toward": {"type": "string", "enum": _DIRS, "description": "single / free / join: which current direction faces the group it is beside."},
+            "beside": {"type": "string", "maxLength": 40, "description": "A group listed before: this one goes next to it."},
+            "angle": {"type": "number", "minimum": -360, "maximum": 360, "description": "With beside: direction in the top view, degrees (0 = +x, 90 = +y)."},
+            "gap": {"type": "number", "minimum": 0, "maximum": 50, "description": "With beside: gap to what is already placed, mm (default 0.5)."},
+            "align": {"type": "string", "enum": ["bottom", "top", "centre"], "description": "With beside: line up bottoms (default), tops or middles."},
+            "offset": {"type": "number", "minimum": -1000, "maximum": 1000, "description": "With beside: then up (+) or down (-), mm."},
+            "at": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -2000, "maximum": 2000},
+                   "description": "Instead of beside: the group's bottom centre, mm from the first group's bottom centre."}}}}},
+}
+TOOLS.update({
+    "find_parts": ("find-parts", False, {
+        "type": "object", "additionalProperties": False,
+        "properties": {"image": {"type": "string", "description": "Path of a picture of the finished model the user attached."}}},
+        "Read everything needed to put the project's objects together into one model: a numbered picture of every object "
+        "(its own +x +y +z drawn), each object's plate, size, filament and paint, what is round about which axis and what it "
+        "offers a neighbour (stub on top, hole at the bottom, ring, side pin), cut connector holes, groups of identical shapes "
+        "and alternative versions (same shape, other paint), and the project's own assembly guide pages, maker's photos and "
+        "description. All pictures come to you. Changes nothing.", None),
+    "assemble_parts": ("assemble-parts", True, {
+        "type": "object", "additionalProperties": False, "required": ["plan"],
+        "properties": {"plan": PLAN,
+                       "image": {"type": "string", "description": "The user's picture of the finished model, for the comparison."}}},
+        "Put objects together after your plan. The plugin computes the exact positions (stubs into holes, rings over stubs, "
+        "cut halves by their connector holes, the gaps between groups), merges the used objects into one object keeping every "
+        "part's filament and paint, and places it on a plate. The plugin asks the user whether to see a preview first.", "preview"),
+    "remove_parts": ("remove-parts", True, {
+        "type": "object", "additionalProperties": False,
+        "properties": {"objects": {"type": "array", "maxItems": 500, "items": {"type": "integer", "minimum": 0, "maximum": 100000},
+                                   "description": "Leave out: the parts the last assembly did not use."}}},
+        "Delete the parts the last assembly did not use (or the given objects). The plugin asks the user with buttons, "
+        "delete or keep (delete first). Can be undone.", "remove"),
+})
+
+
 # the modes of a "preview" flow the user can pick on the card
 MODES = ("preview", "direct")
 
@@ -223,6 +280,9 @@ INSTRUCTIONS_ZH = """你是 3D 打印切片软件里的 AI 助手，帮用户调
 - locate_regions：用户涂完色后发来 3D 视图的截图指出要改的地方（常画了红箭头、圈或涂抹，例如"这孔里应该都是绿色"）时用，screenshot 给截图路径。结果的图左边是用户的截图，右边是同一角度、同一取景的块号图；marks 是每个标注指着的块（还带它和别的块的关系：inside_of 孔的内壁、mirror_of 对称块、same_part_as 同一部件），in_view 是截图里看得到的块。先结合用户的话、标注和块号图认清指的是哪块；"孔里"指孔的内壁，"这个圈"指边框；清楚就直接用这些块号调用 paint_regions，用户的话和标注对不上或者有几块都说得通时先用一句话确认。lined_up 为 false 时标注没对上，按块号图和用户的话判断或者问用户。
 - set_filament_colours：把某几号物理耗材在工程里的颜色改掉（例如 2 号改成紫色），让参考照片的颜色有耗材可用；或者带 from_printer（耗材号列表）改成打印机同号喷头上装的颜色。只改颜色，材料不同时结果会提醒。插件会先用卡片请用户同意，改完可以撤销。
 - suggest_palettes：只用打印机上装的耗材给模型配 2～4 套颜色（每块一个打印机上的颜色），每套一张预览图，带推荐的一套和理由。不改任何东西。
+- find_parts：把工程里分散在几个盘上的零件拼成一个模型之前先调用：读出每个零件（编号图、盘、尺寸、耗材和涂色、绕哪根轴是圆的、上面的轴头/下面的孔/圈/侧面的插脚、切割连接孔）、同形件和不同涂色的另一版本，以及工程自带的说明书页、作者照片和介绍，图片都给你看。不改任何东西。
+- assemble_parts：按你给的拼装方案把零件拼起来；精确位置由插件算（轴头插进孔、圈套在轴头上、切开的两半按连接孔对上、各组之间的间隙），用上的零件合成一个对象，每个零件保留自己的耗材和涂色，放到盘中间。
+- remove_parts：删掉上一次拼装没用上的零件（插件用按钮问用户删除还是保留，默认删除），可以撤销。
 
 耗材和颜色：
 - 可用的颜色先看工程耗材，再看打印机上实际装的耗材（model_context 的 printer），最后才是混色耗材。工程里有混色耗材时它们也是可用颜色：用户要的颜色只有混色耗材能给、或者用户点名要用某个混色耗材时，paint_regions 直接用它的号，并告诉用户它是混色（打印时由几个头交替混合）。
@@ -246,7 +306,15 @@ INSTRUCTIONS_ZH = """你是 3D 打印切片软件里的 AI 助手，帮用户调
 find_regions 的块里还有：small_part（细小部件，已经单独和照片再对过位，own_colour 是它比周围多出来的颜色，以它为准）、mirror_of（对称的另一块，两块涂成一样，看不见的一块跟看得见的一块）、same_part_as（同一个部件被分成的几块，看不见的跟看得见的）、inside_of（孔、洞的内壁，和围着它的那一块是同一个部件）、rim 和 rim_pair（一圈边沿被分成了顶面 rim=top 和下面的内壁 rim=wall 两块，rim_pair 是另一块的号：船沿顶面和舷墙内壁常常不同色，两块各按照片定，不要因为挨着就涂成一样）、through_opening（只在轮廓边上或透过开口看得到，照片颜色可能是背景，不要按它的 colours，按同类部件、对称块或所属部件推断）。
 模型分不出部件（find_regions 回来说是一整块），或者图案本身没有部件边界（印花、渐变）时，改用 paint_from_image。
 
-调用 paint_from_image、paint_regions、resize、resize_keep_walls、stretch_section、place、tune_params 后，插件会用卡片上的按钮问用户“先看效果图，还是直接完成”，你不用自己再问；set_filament_colours 由卡片问用户是否同意；choose_colour_way 由卡片上的按钮问。
+用户要把几个盘上的零件拼成一个模型（常附一张成品图，没有图时用工程自带的照片和封面）时，按这个顺序做：
+1. 调用 find_parts（有用户的图就带 image）。先看说明书页和介绍：通常写清了什么接什么。
+拼装总是作用于整个工程里所有盘上的零件：输入框上方选的模型和“[当前模型]”那一行跟拼装无关，不要让用户选盘或选模型，直接调用 find_parts。
+2. 定用哪些零件：好几个一模一样的零件往往都要用（例如 4 段一样的筒）；同形但涂色不同的是另一版本，只用一个，挑涂色和图一致的；属于别的东西的零件（例如没有的支架、塔架用的连接件）不用。只有说明书、图片和形状都定不下来时才问用户。图里有工程里没有的东西（例如发射塔、底座、支架）时，照样把工程里有的零件拼起来，拼完告诉用户图里哪些东西工程里没有；不要因此停下或先问。
+3. 定方案：绕竖直轴能拧/套在一起的圆零件放进一个 stack，从下到上排，圈和夹子按顺序放在它们的接缝处；在编号图上倒着的零件给 up -z；带侧面插脚的给 point_to 指向它该朝的那组。切割出来、带连接孔的两半和它们的销钉放进一个 join 组。其它组用 beside（俯视角度 angle、间隙 gap、底对齐 align、上下 offset）放在已摆好的组旁边；单个零件用 single，配合找不到时用 free 给位置。
+4. 调用一次 assemble_parts，把整个方案给全。看预览图：哪组放错边、转反了、高了低了，就改方案再调用一次；把握小（unsure、slid_down）的零件要看一眼。没能摆放的零件留在原处，要告诉用户。
+5. 拼好（stage done）后，有没用上的零件时插件自己用卡片问用户删除还是保留（默认删除），你不用再问，也不要调用 remove_parts；用户之后自己说要删掉剩下的零件时才调用 remove_parts。overlaps 里有零件互相插入时，螺纹和连接件处是正常的，其它地方用白话提醒一句。
+
+调用 paint_from_image、paint_regions、resize、resize_keep_walls、stretch_section、place、tune_params、assemble_parts 后，插件会用卡片上的按钮问用户“先看效果图，还是直接完成”，你不用自己再问；set_filament_colours 由卡片问用户是否同意；choose_colour_way 由卡片上的按钮问。
 - 用户选了先看效果图：返回的 stage 是 preview，模型还没有改。告诉用户在卡片上看效果图，满意点“应用”，想改就点“修改”再说怎么改；不要说已经涂好了。
 - 用户之后在卡片上点的“应用”“修改”“取消”，会以“[插件消息]”开头附在用户下一条消息前面告诉你；你不能替用户点“应用”。
 - 用户点了“修改”并说了要求：分色把要求放进 hints，带上原来的参考图再调用一次 paint_from_image；其它动作带着新参数再调用一次同一个动作。
@@ -314,6 +382,15 @@ You cannot run commands, read or write files, use the network or control a print
   first; it can be undone.
 - suggest_palettes: two to four colour schemes for the model using only the filaments loaded on the printer (each region one
   of the printer's colours), a picture of each, and the recommended one with its reason. Changes nothing.
+- find_parts: before putting the project's parts from several plates together into one model: every part (numbered
+  pictures, plate, size, filament and paint, what is round about which axis, a stub on top / hole at the bottom / ring /
+  side pin, cut connector holes), identical shapes and alternative versions, and the project's own guide pages, maker's
+  photos and description; all pictures come to you. Changes nothing.
+- assemble_parts: put the parts together after your plan; the plugin computes the exact positions (stubs into holes,
+  rings over stubs, cut halves by their connector holes, gaps between groups), merges the used objects into one object
+  (every part keeps its filament and paint) and puts it in the middle of a plate.
+- remove_parts: delete the parts the last assembly did not use (the plugin asks the user with buttons, delete or keep,
+  delete first); can be undone.
 
 Filaments and colours:
 - Look for a colour first among the project's filaments, then among the filaments loaded on the printer (printer in
@@ -391,7 +468,32 @@ image or the part it belongs to).
 When the model does not split into parts (find_regions says it is one piece) or the pattern itself has no part boundaries
 (a print, a gradient), use paint_from_image instead.
 
-After you call paint_from_image, paint_regions, resize, resize_keep_walls, stretch_section, place or tune_params the plugin asks the user with buttons on a card: preview first, or finish directly. Do not
+When the user wants the parts from several plates put together into one model (often with a picture of the finished model;
+without one, the project's own photos and cover serve), go in this order:
+1. Call find_parts (with image when the user attached a picture). Read the guide pages and the description first: they
+   usually say what goes where.
+   Assembling always works on every part on every plate of the project: the model chosen in the list above the input box
+   and the "[current model]" line do not matter for it; never ask the user to pick a plate or a model, call find_parts.
+2. Decide which parts to use: several identical parts are usually all needed (e.g. four equal segments); the same shape
+   with other paint is an alternative version: use one, the one whose paint matches the picture; parts that belong to
+   something else (a stand or a tower that is not there) stay out. Ask the user only when the guide, the pictures and the
+   shapes leave a real choice open. When the picture shows things the project does not have (a launch tower, a base, a
+   stand), still assemble the parts the project has and afterwards tell the user what in the picture is missing; do not
+   stop or ask first because of it.
+3. Plan: round parts that screw or slide together on a vertical axis go in one stack, bottom to top, with rings and clips
+   in order at their joints; a part drawn upside down on the parts picture gets up -z; a part with a side pin gets
+   point_to the group it should point at. Halves cut with connector holes and their dowels go in one join group. Place the
+   other groups beside one already placed (angle in the top view, gap, align, offset); a lone part is single, a part
+   without any fitting is free with at.
+4. Call assemble_parts once with the whole plan. Look at the preview: a group on the wrong side, turned the wrong way, too
+   high or low: change the plan and call again; look at parts marked unsure or slid_down. Parts that could not be placed
+   stay where they were: tell the user.
+5. Once assembled (stage done), the plugin itself asks the user on a card whether to delete or keep the parts the
+   assembly did not use (delete first): do not ask about them and do not call remove_parts then; call remove_parts only
+   when the user later asks to delete leftover parts. Overlaps at threads and connectors are normal; mention others in
+   plain words.
+
+After you call paint_from_image, paint_regions, resize, resize_keep_walls, stretch_section, place, tune_params or assemble_parts the plugin asks the user with buttons on a card: preview first, or finish directly. Do not
 ask this yourself. For set_filament_colours the card asks the user to agree; choose_colour_way asks with buttons on its card.
 - Preview: the result has stage "preview" and nothing was written. Tell the user to look at the preview on the card, press
   Apply when it is right or Modify to say what to change. Do not say the model is painted.
@@ -430,7 +532,30 @@ CORE_TOOL = {"model_context": "context", "paint_from_image": "paint_from_image",
              "find_regions": "find_regions", "paint_regions": "paint_regions", "resize_keep_walls": "resize_keep_walls",
              "set_filament_colours": "set_filament_colours", "refine_regions": "refine_regions",
              "locate_regions": "locate_regions", "suggest_palettes": "suggest_palettes",
-             "choose_colour_way": "printer_filaments"}
+             "choose_colour_way": "printer_filaments",
+             "find_parts": "find_parts", "assemble_parts": "assemble_parts", "remove_parts": "remove_parts"}
+
+
+# the assembly actions (D-PLG-006 29): they work on the whole project, never on the model selected in the list
+ASSEMBLY = ("find_parts", "assemble_parts", "remove_parts")
+
+# The core tools this shell calls that the core lists in its "hello" answer (apply_preview, discard_preview and
+# printer_filaments are callable but not listed there). build-package.ps1 refuses a core whose hello lacks one of these
+# (required-tools.json holds the same list for it; tests/test_shell.py keeps the two equal), so a package never pairs a
+# shell with an older core (owner 12-15: 0.4.14 shipped a core without find_parts).
+HELLO_UNLISTED = ("apply_preview", "discard_preview", "printer_filaments")
+REQUIRED_CORE_TOOLS = sorted(set(CORE_TOOL.values()) - set(HELLO_UNLISTED))
+
+
+def outdated(action):
+    """The answer when the installed core does not have the tool of an action (an older core than this shell): the model
+    is told in plain words and goes on with what it can do; the card says to reinstall the plugin."""
+    tool = CORE_TOOL.get(action, action)
+    return {"ai": {"ok": False, "error": {"code": "core_outdated", "message": (
+                "The installed assistant core is older than this plugin and does not have the tool %s, so %s cannot run. "
+                "Tell the user in plain words that this part of the AI assistant needs the plugin reinstalled or updated "
+                "(Plugins > AI assistant), then go on with whatever you can still do without it." % (tool, action))}},
+            "ui": {"ok": False, "core_outdated": True, "summary": ""}}
 
 
 def dynamic_tools():
@@ -458,6 +583,10 @@ def check(tool, args, folder=None):
             return None, why
         clean[key] = value
     if tool == "find_regions" and "image" in clean:
+        why = _own_picture(clean, folder)
+        if why:
+            return None, why
+    if tool in ("find_parts", "assemble_parts") and "image" in clean:
         why = _own_picture(clean, folder)
         if why:
             return None, why
@@ -553,10 +682,13 @@ def needs_confirmation(tool):
 # the choices of the "choice" flow's card (D-PLG-006 27): follow the photo's colours, or combine the printer's filaments
 WAYS = ("photo", "printer")
 
+# the "remove" flow's card (D-PLG-006 29): delete the parts an assembly left over (the default) or keep them
+REMOVE = ("delete", "keep")
+
 
 def flow(tool):
     """"preview" when the card asks "preview first or finish directly", "refine" (always a preview), "choice" (the
-    colouring question's buttons), else None."""
+    colouring question's buttons), "remove" (delete or keep the parts an assembly left over), else None."""
     spec = TOOLS.get(tool)
     return spec[4] if spec else None
 
@@ -576,7 +708,7 @@ class Core:
         self._pending = {}
         self.on_progress = None
         self.proc = subprocess.Popen([exe, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                                     creationflags=creationflags)
+                                     creationflags=creationflags, start_new_session=os.name != "nt")
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._drain, daemon=True).start()
 
@@ -626,11 +758,28 @@ class Core:
         return self.call("run", {"command": command, "args": args, "data_dir": data_dir, "session": session, "work_dir": work_dir})
 
     def tool(self, action, args, data_dir, session, work_dir, lang=None):
-        """The core's tool for an action: {"ai": what the model gets, "ui": what the card shows}."""
+        """The core's tool for an action: {"ai": what the model gets, "ui": what the card shows}. A core without that
+        tool (older than this shell) gets outdated(action) instead of its bare "unknown tool" error."""
         params = {"name": CORE_TOOL[action], "arguments": args, "data_dir": data_dir, "session": session, "work_dir": work_dir}
         if lang:
             params["lang"] = lang
-        return self.call("tools/call", params)
+        known = self.tools()
+        if known is not None and CORE_TOOL[action] not in known and CORE_TOOL[action] not in HELLO_UNLISTED:
+            return outdated(action)
+        result = self.call("tools/call", params)
+        error = result.get("error") if isinstance(result, dict) and result.get("ok") is False else None
+        if isinstance(error, dict) and str(error.get("message", "")).startswith("unknown tool"):
+            return outdated(action)
+        return result
+
+    def tools(self):
+        """The tool names the core lists in its hello answer (asked once), None when it does not say."""
+        if not hasattr(self, "_tools"):
+            answer = self.call("hello", {}, timeout=60)
+            names = answer.get("tools") if isinstance(answer, dict) and answer.get("ok") is not False else None
+            self._tools = set(names) if isinstance(names, list) else None
+            self._log("core hello: %s" % (sorted(self._tools) if self._tools is not None else answer))
+        return self._tools
 
     def stop(self):
         try:
@@ -681,6 +830,14 @@ def shown_args(args):
                         for e in out["paint"] if isinstance(e, dict)]
     if isinstance(out.get("changes"), list):
         out["changes"] = [str(e.get("filament")) + " → " + str(e.get("colour")) for e in out["changes"] if isinstance(e, dict)]
+    if isinstance(out.get("plan"), dict):
+        # one line per group: "tank (stack): #41, #42, #31"
+        out["plan"] = [str(gr.get("name")) + " (" + str(gr.get("kind") or "stack") + "): " +
+                       ", ".join("#" + str(p.get("object")) for p in gr.get("parts") or [] if isinstance(p, dict)) +
+                       (" | " + str(gr.get("beside")) + " " + str(gr.get("angle", 0)) + "°" if gr.get("beside") else "")
+                       for gr in out["plan"].get("groups") or [] if isinstance(gr, dict)]
+    if isinstance(out.get("objects"), list):
+        out["objects"] = ["#" + str(o) for o in out["objects"]]
     if isinstance(out.get("from_printer"), list):
         out["from_printer"] = [str(n) for n in out["from_printer"]]
     return out

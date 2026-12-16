@@ -45,10 +45,12 @@ class ActionTests(unittest.TestCase):
         names = {t["name"] for t in actions.dynamic_tools()}
         self.assertEqual({"model_context", "paint_from_image", "undo_step", "resize", "stretch_section", "place", "tune_params",
                           "find_regions", "paint_regions", "resize_keep_walls", "set_filament_colours", "refine_regions",
-                          "locate_regions", "suggest_palettes", "choose_colour_way"}, names)
+                          "locate_regions", "suggest_palettes", "choose_colour_way",
+                          "find_parts", "assemble_parts", "remove_parts"}, names)
         self.assertEqual({"context", "paint-from-image", "undo", "resize", "stretch-section", "place", "tune-params",
                           "find-regions", "paint-regions", "resize-keep-walls", "set-filament-colours", "refine-regions",
-                          "locate-regions", "suggest-palettes", "printer-filaments"},
+                          "locate-regions", "suggest-palettes", "printer-filaments", "find-parts", "assemble-parts",
+                          "remove-parts"},
                          {actions.core_command(n) for n in names})
         self.assertFalse(actions.needs_confirmation("find_regions"))
         self.assertIsNone(actions.flow("find_regions"))
@@ -163,6 +165,7 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(actions.split(failed), (failed, failed))
 
 
+@unittest.skipUnless(os.name == "nt", "Windows install layout")
 class DetectTests(unittest.TestCase):
     """Fake executables in temporary folders and a fake version runner: no real PATH, no ~/.codex."""
 
@@ -230,6 +233,117 @@ class DetectTests(unittest.TestCase):
         self.assertIsNone(self.codex(os.path.join(self.root, "nothing")))
 
 
+@unittest.skipIf(os.name == "nt", "macOS install layout (links)")
+class MacDetectTests(unittest.TestCase):
+    """macOS: links as npm, nvm and Homebrew make them, in a temporary home; a fake version runner."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        self.home = os.path.join(self.root, "home")
+        os.makedirs(self.home)
+        self.versions = {}
+        self.name, self.vendor = detect._mac_vendor()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def exe(self, rel, version):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").close()
+        self.versions[path] = version
+        return path
+
+    def link(self, rel, target):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path)
+        return path
+
+    def npm_install(self, prefix, version, hoisted=False):
+        """<prefix>/bin/codex -> ../lib/node_modules/@openai/codex/bin/codex.js, the binary in its platform package."""
+        pkg = os.path.join(prefix, "lib", "node_modules", "@openai", "codex")
+        js = os.path.join(pkg, "bin", "codex.js")
+        os.makedirs(os.path.dirname(js))
+        open(js, "w").close()
+        where = os.path.join(os.path.dirname(pkg), self.name) if hoisted else os.path.join(pkg, "node_modules", "@openai", self.name)
+        real = self.exe(os.path.relpath(os.path.join(where, self.vendor), self.root), version)
+        self.link(os.path.relpath(os.path.join(prefix, "bin", "codex"), self.root), js)
+        open(os.path.join(prefix, "bin", "npm"), "w").close()
+        return real
+
+    def codex(self, path_env, manual=None, npm_roots=None):
+        return detect.find_codex(os.path.join(self.root, "codex-home"), path_env=path_env, manual=manual, npm_roots=npm_roots,
+                                 runner=lambda exe: detect.parse_version(self.versions.get(exe, "")), home=self.home)
+
+    def test_the_npm_link_leads_to_the_native_binary(self):
+        real = self.npm_install(os.path.join(self.root, "prefix"), "codex-cli 0.174.0")
+        found = self.codex(os.path.join(self.root, "prefix", "bin"))
+        self.assertEqual(real, found["path"])
+        self.assertTrue(found["compatible"])
+
+    def test_a_hoisted_platform_package_is_found(self):
+        real = self.npm_install(os.path.join(self.root, "prefix"), "codex-cli 0.174.0", hoisted=True)
+        self.assertEqual(real, self.codex(os.path.join(self.root, "prefix", "bin"))["path"])
+
+    def test_nvm_and_npm_global_are_found_without_path(self):
+        real = self.npm_install(os.path.join(self.home, ".nvm", "versions", "node", "v24.1.0"), "codex-cli 0.174.0")
+        self.assertEqual(real, self.codex("/usr/bin:/bin")["path"])
+
+    def test_npm_global_root_without_link(self):
+        prefix = os.path.join(self.home, ".npm-global")
+        real = self.npm_install(prefix, "codex-cli 0.172.0")
+        os.remove(os.path.join(prefix, "bin", "codex"))
+        self.assertEqual(real, self.codex("/usr/bin:/bin")["path"])
+
+    def test_a_homebrew_style_link_to_the_binary(self):
+        real = self.exe("Caskroom/codex/0.174.0/codex-aarch64-apple-darwin", "codex-cli 0.174.0")
+        self.link("brew/bin/codex", real)
+        self.assertEqual(real, self.codex(os.path.join(self.root, "brew", "bin"))["path"])
+
+    def test_the_users_path_and_untested_versions(self):
+        self.npm_install(os.path.join(self.root, "prefix"), "codex-cli 0.174.0")
+        mine = self.exe("mine/codex", "codex-cli 0.180.0")
+        found = self.codex(os.path.join(self.root, "prefix", "bin"), manual=mine)
+        self.assertTrue(found["manual"])
+        self.assertFalse(found["compatible"])
+
+    def test_a_js_link_without_its_binary_is_skipped(self):
+        js = os.path.join(self.root, "lone", "lib", "node_modules", "@openai", "codex", "bin", "codex.js")
+        os.makedirs(os.path.dirname(js))
+        open(js, "w").close()
+        self.link("lone/bin/codex", js)
+        self.assertIsNone(self.codex(os.path.join(self.root, "lone", "bin")))
+
+    def test_nothing_found(self):
+        self.assertIsNone(self.codex(os.path.join(self.root, "nothing"), npm_roots=[]))
+
+
+@unittest.skipIf(os.name == "nt", "process groups")
+class MacJobTests(unittest.TestCase):
+    def test_kill_ends_the_group_with_its_children(self):
+        import subprocess
+        import time
+        from aia import jobs
+        proc = subprocess.Popen(["/bin/sh", "-c", "sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, start_new_session=True)
+        child = int(proc.stdout.readline())
+        job = jobs.Job()
+        self.assertTrue(job.add(proc.pid))
+        job.kill()
+        proc.wait(5)
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except OSError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the child outlived the job")
+        proc.stdout.close()
+        job.kill()   # twice is harmless
+
+
 class StringsTests(unittest.TestCase):
     def test_every_language_has_every_text(self):
         keys = [set(json.load(open(os.path.join(HERE, "i18n", n), encoding="utf-8"))) for n in ("en.json", "zh_CN.json", "zh_TW.json")]
@@ -238,8 +352,9 @@ class StringsTests(unittest.TestCase):
 
     def test_every_text_of_the_page_is_translated(self):
         page = open(os.path.join(HERE, "ui", "chat.html"), encoding="utf-8").read()
-        used = set(re.findall(r"t\('([a-z_]+)'", page)) | set(re.findall(r'data-t="([a-z_]+)"', page))
-        used -= {"action_", "arg_", "refused_", "mode_running_", "remembered_", "stage_", "limit_", "limit_do_", "way_chosen_"}
+        used = set(re.findall(r"\bt\('([a-z_]+)'", page)) | set(re.findall(r'data-t="([a-z_]+)"', page))
+        used -= {"action_", "arg_", "refused_", "mode_running_", "remembered_", "stage_", "limit_", "limit_do_", "way_chosen_",
+                 "auth_", "base_url_hint_", "base_url_placeholder_", "nmodel_error_", "pn_"}   # the providers' (test_providers.py)
         from aia import limits
         reasons = set(limits.REASONS.values())
         used |= {"limit_%s_title" % r for r in reasons} | {"limit_do_" + r for r in reasons}

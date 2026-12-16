@@ -200,8 +200,89 @@ class SettingsTests(unittest.TestCase):
         import json
         for lang in ("en", "zh_CN", "zh_TW"):
             texts = json.load(open(os.path.join(HERE, "i18n", lang + ".json"), encoding="utf-8"))
-            for key in set(re.findall(r"t\('((?:ai_model|model_notice)[a-z_]*)'", page)) | {"effort_medium", "effort_high"}:
+            for key in set(re.findall(r"t\('((?:ai_model|model_notice|effort)[a-z_]*)'", page)) | {"effort_medium", "effort_high"}:
                 self.assertIn(key, texts, (lang, key))
+            for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+                self.assertIn("effort_" + level, texts, (lang, level))       # the top bar
+                self.assertIn("effort_opt_" + level, texts, (lang, level))   # the dropdown
+
+
+def sol(default="low", efforts=("low", "medium", "high", "xhigh")):
+    """gpt-6.1-sol as the owner's Codex lists it (12-15): ReasoningEffortOption objects."""
+    e = entry("gpt-6.1-sol", default)
+    e["supportedReasoningEfforts"] = [{"reasoningEffort": x, "description": x + " effort"} for x in efforts]
+    return e
+
+
+class EffortTests(SettingsTests):
+    """D-PLG-006 31: the reasoning effort is chosen apart from the model, remembered per model and goes with turn/start."""
+
+    def save(self, model, effort=None):
+        data = {"model": model, "codex_path": "", "local_login": False}
+        if effort is not None:
+            data["effort"] = effort
+        self.app.apply_settings(self.ctx, self.conv, data)
+
+    def test_every_supported_effort_is_listed_in_either_form(self):
+        strings = entry("gpt-str", "medium")
+        strings["supportedReasoningEfforts"] = ["low", "medium", "high", "max", "medium"]
+        listed = main.model_entries([sol(), strings, entry("gpt-none", "")])
+        by = {e["id"]: e for e in listed}
+        self.assertEqual(["low", "medium", "high", "xhigh"], by["gpt-6.1-sol"]["efforts"])
+        self.assertEqual("low", by["gpt-6.1-sol"]["effort"])
+        self.assertEqual(["low", "medium", "high", "max"], by["gpt-str"]["efforts"])
+        self.assertEqual([], by["gpt-none"]["efforts"])
+        odd = entry("gpt-odd", "high")
+        odd["supportedReasoningEfforts"] = [{"reasoningEffort": "low", "description": ""}]
+        self.assertEqual(["low", "high"], main.model_entries([odd])[0]["efforts"])   # the default is always offered
+
+    def test_the_default_is_preselected_then_the_choice_is_remembered_and_sent(self):
+        self.app.settings["model"] = "gpt-6.1-sol"
+        codex = self.use([sol(), entry(main.DEFAULT_MODEL, "medium")])
+        self.turn()
+        # nothing chosen yet: the model's own default (the thread said medium, so the turn sets it)
+        self.assertEqual("low", self.conv.model_state()["effort"])
+        self.assertEqual("low", codex.turns[0]["effort"])
+        self.assertNotIn("model", codex.turns[0])
+        self.save("gpt-6.1-sol", "xhigh")
+        self.assertEqual({"codex|gpt-6.1-sol": "xhigh"}, self.ctx.storage.saved["settings"]["efforts"])
+        state = self.conv.model_state()
+        self.assertEqual(("gpt-6.1-sol", "xhigh"), (state["model"], state["effort"]))
+        self.turn()
+        self.assertEqual(1, len(codex.threads))                     # the conversation goes on
+        self.assertEqual({"xhigh"}, {codex.turns[1]["effort"]})
+        self.assertNotIn("model", codex.turns[1])
+        self.turn()
+        self.assertNotIn("effort", codex.turns[2])                   # already on it
+        # another model: its own default; back again: the remembered choice
+        self.save(main.DEFAULT_MODEL)
+        self.turn()
+        self.assertEqual((main.DEFAULT_MODEL, "medium"), (codex.turns[3]["model"], codex.turns[3]["effort"]))
+        self.save("gpt-6.1-sol")
+        self.assertEqual("xhigh", self.conv.model_state()["effort"])
+        self.turn()
+        self.assertEqual(("gpt-6.1-sol", "xhigh"), (codex.turns[4]["model"], codex.turns[4]["effort"]))
+        # a level the model does not take (an old setting, a changed list): its default instead
+        self.save("gpt-6.1-sol", "max")
+        self.assertEqual("low", self.conv.model_state()["effort"])
+        view = self.app.settings_view(self.conv)
+        self.assertEqual("max", view["efforts"]["codex|gpt-6.1-sol"])
+
+    def test_a_model_without_efforts_sends_none(self):
+        self.app.settings["model"] = "gpt-plain"
+        codex = self.use([entry("gpt-plain", "")])
+        self.turn()
+        self.turn()
+        self.assertEqual("", self.app.model_preview()[1])
+        self.assertTrue(all("effort" not in t for t in codex.turns))
+
+    def test_the_panel_has_an_effort_dropdown_apart_from_the_model(self):
+        page = open(os.path.join(HERE, "ui", "chat.html"), encoding="utf-8").read()
+        self.assertIn("effortBox('aieffort')", page)
+        self.assertIn("effortBox('neffort')", page)
+        self.assertIn("b.hidden = !levels.length", page)            # hidden when the model reports none
+        self.assertNotIn("if (m.effort) label += ' · '", page)      # no longer one combined option per model
+        self.assertIn("aiModel.model + (aiModel.effort ? ' · ' + effortText(aiModel.effort) : '')", page)
 
 
 if __name__ == "__main__":

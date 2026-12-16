@@ -85,7 +85,8 @@ class PhotoRegionTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def card(self):
-        return [it for it in self.conv.items if it["kind"] == "action"][-1]
+        cards = [it for it in self.conv.items if it["kind"] == "action"]
+        return cards[-1] if cards else {}   # the tool thread may not have added it yet
 
     def tool(self, rid, name, args):
         th = threading.Thread(target=self.conv._tool_call_inner, args=(rid, {"tool": name, "arguments": args}), daemon=True)
@@ -231,7 +232,8 @@ class PhotoCheckTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def card(self):
-        return [it for it in self.conv.items if it["kind"] == "action"][-1]
+        cards = [it for it in self.conv.items if it["kind"] == "action"]
+        return cards[-1] if cards else {}   # the tool thread may not have added it yet
 
     def tool(self, rid, name, args):
         th = threading.Thread(target=self.conv._tool_call_inner, args=(rid, {"tool": name, "arguments": args}), daemon=True)
@@ -372,7 +374,8 @@ class ScreenshotTests(unittest.TestCase):
         return th
 
     def card(self):
-        return [it for it in self.conv.items if it["kind"] == "action"][-1]
+        cards = [it for it in self.conv.items if it["kind"] == "action"]
+        return cards[-1] if cards else {}   # the tool thread may not have added it yet
 
     def test_the_tool_is_given_read_only_and_takes_only_the_users_pictures(self):
         self.assertIn("locate_regions", [t["name"] for t in actions.dynamic_tools()])
@@ -410,9 +413,15 @@ class ScreenshotTests(unittest.TestCase):
         self.assertIn(("paint_regions", {"paint": [{"regions": [10, 12], "filament": 1}], "mode": "preview"}), self.calls)
 
     def fake_cli(self, reply):
-        path = os.path.join(self.tmp.name, "fake-cli.cmd")
-        with open(path, "w", encoding="ascii") as f:
-            f.write("@echo off\r\necho %s\r\n" % reply)
+        if os.name == "nt":
+            path = os.path.join(self.tmp.name, "fake-cli.cmd")
+            with open(path, "w", encoding="ascii") as f:
+                f.write("@echo off\r\necho %s\r\n" % reply)
+        else:
+            path = os.path.join(self.tmp.name, "fake-cli")
+            with open(path, "w", encoding="ascii") as f:
+                f.write("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\n" % reply)
+            os.chmod(path, 0o755)
         self.conv.app.info.update(slicer_cli=path, data_root=self.tmp.name)
         return path
 

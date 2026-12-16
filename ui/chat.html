@@ -7,7 +7,9 @@
   @media (prefers-color-scheme: dark) { :root { --ink: #efeff0; --muted: #a3a9b0; --line: #45454c; --soft: #26262b; --bg: #2d2d31; } body { background: #2d2d31; } }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { font: 14px/1.5 "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif; color: var(--ink); display: flex; flex-direction: column; }
+  /* Latin fonts first: a CJK font first draws ’ “ ” as full-width glyphs, so "couldn’t" showed a gap after the apostrophe
+     (owner 12-15); Chinese characters still come from the CJK fonts after them */
+  body { font: 14px/1.5 "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif; color: var(--ink); display: flex; flex-direction: column; }
   body { position: relative; }
   #bar { display: flex; justify-content: flex-end; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
   #bar button { font-size: 12px; }
@@ -30,6 +32,8 @@
   #panel input[type=text] { width: 100%; font: 12px Consolas, monospace; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); }
   #log { flex: 1; overflow-y: auto; padding: 10px 12px; }
   .msg { margin: 8px 0; white-space: pre-wrap; word-wrap: break-word; }
+  .card a.more { color: var(--accent); font-size: 12px; cursor: pointer; }
+  .card .details { max-height: 240px; overflow: auto; border-left: 2px solid var(--line); padding-left: 8px; }
   .user { margin-left: 15%; background: var(--soft); border-radius: 10px; padding: 8px 10px; }
   .user img { max-width: 100%; max-height: 140px; border-radius: 6px; display: block; margin-top: 6px; cursor: zoom-in; }
   .card img.result { max-width: 100%; border-radius: 6px; display: block; margin-top: 6px; cursor: zoom-in; }
@@ -76,6 +80,10 @@
   #model option, #model optgroup { color: #171c22; }
   .card.limit { border-color: var(--warn); }
   .card .hint { color: var(--warn); font-size: 12px; margin-top: 4px; }
+  #panel input[type=password] { width: 100%; font: 12px Consolas, monospace; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); }
+  #panel .caps { font-size: 12px; margin-top: 4px; }
+  #panel .row input[type=text] { flex: 1; }
+  .card .caps, .card .privacy { font-size: 12px; color: var(--muted); margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -94,7 +102,7 @@
 </div>
 <script>
 (function () {
-  var T = {}, items = [], busy = false, pending = [];
+  var T = {}, items = [], busy = false, pending = [];   // pending: {src, small} (small: a copy for another provider's model)
   var log = document.getElementById('log'), input = document.getElementById('input'), thumbs = document.getElementById('thumbs');
   function t(key) { var s = T[key] || key, a = arguments; return s.replace(/\{(\d)\}/g, function (_, i) { return a[+i + 1] === undefined ? '' : a[+i + 1]; }); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
@@ -123,7 +131,7 @@
       case 'thought':
         e = el('details', 'msg thought'); e.appendChild(el('summary', '', t('thought'))); e.appendChild(el('div', '', it.text)); break;
       case 'action':
-        e = el('div', 'msg card' + (it.status === 'waiting' || it.status === 'asking' || it.status === 'choosing' || it.status === 'preview' ? ' permission' : ''));
+        e = el('div', 'msg card' + (it.status === 'waiting' || it.status === 'asking' || it.status === 'choosing' || it.status === 'removing' || it.status === 'preview' ? ' permission' : ''));
         e.appendChild(el('h4', '', t('action_' + it.tool)));
         var lines = [];
         if (it.image) lines.push(t('arg_image') + ': ' + it.image);
@@ -152,6 +160,13 @@
           function way(d) { wp.disabled = wr.disabled = wc.disabled = true; post({ type: 'action', card: it.id, decision: d }); }
           wp.onclick = function () { way('photo'); }; wr.onclick = function () { way('printer'); }; wc.onclick = function () { way('cancel'); };
           ar.appendChild(wp); ar.appendChild(wr); ar.appendChild(wc);
+        } else if (it.status === 'removing') {
+          // the parts an assembly left over (D-PLG-006 29): delete (the default) or keep
+          e.appendChild(el('div', 'question', t('ask_remove')));
+          var rd = el('button', 'primary', t('remove_delete')), rk = el('button', '', t('remove_keep'));
+          function rm(d) { rd.disabled = rk.disabled = true; post({ type: 'action', card: it.id, decision: d }); }
+          rd.onclick = function () { rm('delete'); }; rk.onclick = function () { rm('keep'); };
+          ar.appendChild(rd); ar.appendChild(rk);
         } else if (it.status === 'preview') {
           var ap = el('button', 'primary', t('apply')), md = el('button', '', t('modify')), cc = el('button', '', t('cancel'));
           function review(d) { ap.disabled = md.disabled = cc.disabled = true; post({ type: 'review', card: it.id, decision: d }); }
@@ -166,11 +181,12 @@
           if (working && it.progress) label += ' ' + Math.round(it.progress * 100) + '%';
           ar.appendChild(el('span', 'note' + (it.status === 'done' ? ' ok' : ''), label));
           if (it.way && it.status === 'done') ar.appendChild(el('span', 'note', t('way_chosen_' + it.way)));
+          if (it.kept && it.status === 'done') ar.appendChild(el('span', 'note', t('remove_kept')));
           if (it.remembered && it.mode && (it.status === 'running')) ar.appendChild(el('span', 'note', t('mode_remembered')));
           if (working) { var bar = el('progress'); bar.max = 1; if (it.progress) bar.value = it.progress; e.appendChild(ar); ar = el('div', 'row'); ar.appendChild(bar); }
         }
         if (ar) e.appendChild(ar);
-        if (it.summary) e.appendChild(el('div', 'note', it.summary));
+        if (it.summary) summaryOf(e, it);
         if ((it.lines || []).length) { var ul = el('ul', 'lines'); it.lines.forEach(function (x) { ul.appendChild(el('li', '', x)); }); e.appendChild(ul); }
         (it.warnings || []).forEach(function (x) { e.appendChild(el('div', 'warn', '\u26a0 ' + x)); });
         if ((it.images || []).length && it.status !== 'undone' && it.status !== 'replaced' && it.status !== 'cancelled') gallery(e, it.images, it.id);
@@ -186,18 +202,43 @@
       case 'status': e = el('div', 'msg status', t(it.code)); break;
       case 'error': e = el('div', 'msg error', it.code === 'image_too_large' ? t('image_too_large') : t('error', it.code + (it.text ? ': ' + it.text : ''))); break;
       case 'limit':
-        // a Codex limit / model / sign-in problem (D-PLG-006 18.3): what happened, when it is back, what the user can do
+        // a Codex limit / model / sign-in problem (D-PLG-006 18.3): what happened, when it is back, what the user can do;
+        // another provider's (30.6): the same reasons in its own words
         e = el('div', 'msg card limit');
-        e.appendChild(el('h4', '', t('limit_' + it.reason + '_title', it.model || '')));
-        if (it.reason === 'usage' || it.reason === 'rate' || it.reason === 'budget')
+        var pv = it.provider ? 'p' : '';
+        e.appendChild(el('h4', '', t(pv + 'limit_' + it.reason + '_title', it.model || '', provName(it.provider))));
+        if (!pv && (it.reason === 'usage' || it.reason === 'rate' || it.reason === 'budget'))
           e.appendChild(el('div', 'note', it.resets_at ? t('limit_reset', when(it.resets_at), until(it.resets_at)) : t('limit_reset_unknown')));
-        e.appendChild(el('div', 'note', t('limit_do_' + it.reason)));
-        if (it.reason === 'usage' || it.reason === 'model') {
+        e.appendChild(el('div', 'note', t(pv + 'limit_do_' + it.reason)));
+        if (it.reason === 'usage' || it.reason === 'model' || (pv && (it.reason === 'sign_in' || it.reason === 'budget' || it.reason === 'network'))) {
           var sr = el('div', 'row'), sb = el('button', '', t('open_settings'));
           sb.onclick = function () { post({ type: 'settings' }); };
           sr.appendChild(sb); e.appendChild(sr);
         }
-        if (it.text) { var d = el('div', 'note', t('limit_detail', it.text)); d.style.fontSize = '11px'; e.appendChild(d); }
+        if (it.text) { var d = el('div', 'note', t(pv + 'limit_detail', it.text)); d.style.fontSize = '11px'; e.appendChild(d); }
+        break;
+      case 'provider':
+        // the first card of a chat with another provider (D-PLG-006 30.6): which one, which model, what it can do, where data goes
+        e = el('div', 'msg card');
+        e.appendChild(el('h4', '', t('provider_using', provName(it.provider))));
+        e.appendChild(el('div', 'note', it.model ? t('provider_model', it.model) : t('provider_no_model')));
+        e.appendChild(capsLine(it.caps, 'caps'));
+        hints(it.caps, it.local).forEach(function (h) { e.appendChild(el('div', 'hint', h)); });
+        e.appendChild(el('div', 'privacy', privacy(it.provider, it.base_url)));
+        var pr = el('div', 'row'), pb = el('button', '', t('open_settings'));
+        pb.onclick = function () { post({ type: 'settings' }); };
+        pr.appendChild(pb); e.appendChild(pr);
+        break;
+      case 'provider_notice':
+        e = el('div', 'msg card limit');
+        e.appendChild(el('h4', '', t('pn_' + it.code, provName(it.provider))));
+        if (T['pn_' + it.code + '_do']) e.appendChild(el('div', 'note', t('pn_' + it.code + '_do')));
+        if (it.text) { var pd = el('div', 'note', t('plimit_detail', it.text)); pd.style.fontSize = '11px'; e.appendChild(pd); }
+        if (it.code !== 'refusal' && it.code !== 'too_many_steps' && it.code !== 'truncated') {
+          var nr2 = el('div', 'row'), nb2 = el('button', '', t('open_settings'));
+          nb2.onclick = function () { post({ type: 'settings' }); };
+          nr2.appendChild(nb2); e.appendChild(nr2);
+        }
         break;
       case 'model_notice':
         // the chosen AI model is not on the account's list (once per conversation and model)
@@ -262,6 +303,44 @@
   }
   function imgLabel(key) { return T['img_' + key] || key || ''; }
 
+  // a card's summary: a long technical answer (a read-only tool listing every object, owner 12-15) shows one plain line
+  // and keeps the full text behind "Show details" (folded by default, also after a redraw)
+  var LONG_SUMMARY = 220;
+  function summaryOf(e, it) {
+    var long = it.summary.length > LONG_SUMMARY || it.summary.split('\n').length > 3;
+    if (!it.brief && !long) { e.appendChild(el('div', 'note', it.summary)); return; }
+    var line = it.brief ? t(it.brief.key, it.brief.n, it.brief.p) : it.summary.slice(0, 140).replace(/\s+\S*$/, '') + '\u2026';
+    var row = el('div', 'note'), more = el('a', 'more', t('show_details')), full = el('div', 'note details', it.summary);
+    full.hidden = !it.open;
+    more.href = '#';
+    more.onclick = function (ev) { ev.preventDefault(); it.open = !it.open; full.hidden = !it.open; more.textContent = t(it.open ? 'hide_details' : 'show_details'); };
+    if (it.open) more.textContent = t('hide_details');
+    row.appendChild(el('span', '', line + ' ')); row.appendChild(more);
+    e.appendChild(row); e.appendChild(full);
+  }
+
+  // the providers (D-PLG-006 30): names, what a model can do, where the data goes
+  function provName(id) { return T['prov_' + id] || id || ''; }
+  function yesNo(v) { return v === true ? t('caps_yes') : v === false ? t('caps_no') : t('caps_unknown'); }
+  function capsLine(c, cls) { c = c || {}; return el('div', cls || 'note', t('caps_line', yesNo(c.vision), yesNo(c.tools))); }
+  function hints(c, local) {
+    c = c || {}; var out = [];
+    if (c.vision === false) out.push(t('caps_no_vision_hint'));
+    if (c.tools === false) out.push(t('caps_no_tools_hint'));
+    else if (local) out.push(t('local_hint'));
+    if (c.vision === null || c.vision === undefined || c.tools === null || c.tools === undefined) out.push(t('caps_unknown_hint'));
+    return out;
+  }
+  function hostOf(url) { var m = /^[a-z]+:\/\/([^\/?#]+)/i.exec(url || ''); return m ? m[1] : (url || ''); }
+  function privacy(id, url) { return t(T['privacy_' + id] ? 'privacy_' + id : 'privacy_custom', hostOf(url)); }
+  function native() { return aiModel && aiModel.provider && aiModel.provider !== 'codex'; }
+  function canSee() { return !(native() && aiModel.caps && aiModel.caps.vision === false); }
+  function attachState() {
+    var a = document.getElementById('attach');
+    a.disabled = !canSee();
+    a.title = !canSee() ? t('needs_vision') : (native() && aiModel.caps && aiModel.caps.vision == null ? t('caps_vision_unknown') : '');
+  }
+
   // a reset time (Unix seconds) in this computer's time zone and language, and how long until then
   function when(sec) {
     var d = new Date(sec * 1000), now = new Date();
@@ -276,12 +355,21 @@
 
   // the models of the project tab (D-PLG-006 18.1): the list shows the 3D view's selection and selects in it
   var scene = null, picker = document.getElementById('model');
+  // assembling (D-PLG-006 29) works on every part on every plate: while the latest action is an assembly one the list
+  // shows "whole project" and is not a choice (owner 12-15: picking a plate is not part of assembling)
+  var ASSEMBLY = ['find_parts', 'assemble_parts', 'remove_parts'];
+  function assembling() {
+    for (var i = items.length - 1; i >= 0; i--) if (items[i].kind === 'action') return ASSEMBLY.indexOf(items[i].tool) >= 0;
+    return false;
+  }
   function renderModels() {
     picker.innerHTML = '';
     var objs = (scene && scene.objects) || [], sel = (scene && scene.selected) || [];
     picker.disabled = !objs.length;
     function opt(value, text, disabled) { var o = el('option', '', text); o.value = value; o.disabled = !!disabled; return o; }
     if (!objs.length) { picker.appendChild(opt('', t('models_none'), true)); picker.value = ''; return; }
+    if (assembling()) { picker.appendChild(opt('', t('models_whole_project', objs.length), true)); picker.value = ''; picker.disabled = true; picker.title = t('models_whole_project_title'); return; }
+    picker.title = '';
     if (sel.length !== 1) picker.appendChild(opt('', sel.length > 1 ? t('models_many', sel.length) : t('models_unselected'), true));
     var plates = {};
     objs.forEach(function (o) { var k = o.plate === null || o.plate === undefined ? 'off' : o.plate; (plates[k] = plates[k] || []).push(o); });
@@ -301,7 +389,10 @@
   function effortText(v) { return T['effort_' + v] || v; }
   function renderAiModel() {
     aim.innerHTML = '';
-    if (!aiModel || !aiModel.model) return;
+    attachState();
+    if (!aiModel) return;
+    if (native()) aim.appendChild(el('span', '', provName(aiModel.provider) + ' · '));
+    if (!aiModel.model) { if (native()) aim.appendChild(el('span', 'warn', t('provider_no_model'))); return; }
     aim.appendChild(el('span', '', t('ai_model_label') + ' '));
     aim.appendChild(el('b', '', aiModel.model + (aiModel.effort ? ' · ' + effortText(aiModel.effort) : '')));
     if (aiModel.running && aiModel.running !== aiModel.model) aim.appendChild(el('span', '', ' ' + t('ai_model_next')));
@@ -312,6 +403,7 @@
   function closePanel() { panel.hidden = true; setBtn.classList.remove('on'); }
   function flashPanel() { panel.classList.add('flash'); panel.scrollTop = 0; setTimeout(function () { panel.classList.remove('flash'); }, 600); }
   function fillModels() {
+    if (settings && cur !== 'codex') { fillNative(); return; }
     var sel = document.getElementById('aimodelpick'), note = document.getElementById('aimodelnote');
     if (!sel || !settings) return;
     var keep = sel.value || settings.model, list = settings.models || [], seen = false;
@@ -320,7 +412,6 @@
       var label = m.name + (m.name !== m.id ? ' (' + m.id + ')' : '');
       if (m.id === settings.default_model) label += ' ' + t('ai_model_tag_default');
       else if (m.id === settings.precise_model) label += ' ' + t('ai_model_tag_precise');
-      if (m.effort) label += ' · ' + effortText(m.effort);
       if (!m.usable) label += ' — ' + t('ai_model_no_image');
       var o = el('option', '', label); o.value = m.id; o.disabled = !m.usable; sel.appendChild(o);
       if (m.id === keep) seen = true;
@@ -332,39 +423,181 @@
     }
     sel.value = keep;
     note.className = 'note' + (!seen && list.length ? ' warn' : '');
-    note.textContent = settings.loading ? t('ai_model_loading') : settings.error ? t('ai_model_unlisted')
+    note.textContent = settings.loading ? t('ai_model_loading') : settings.error === 'after_save' ? t('ai_model_after_save') : settings.error ? t('ai_model_unlisted')
       : (!seen && list.length) ? t('ai_model_pick_other') : '';
+    fillEffort('aieffort', 'codex', sel.value);
+  }
+  // the reasoning effort of the chosen model (D-PLG-006 31): its own levels, its default preselected, the user's choice
+  // remembered per model; hidden when the model reports none
+  function fillEffort(box, pid, model) {
+    var b = document.getElementById(box);
+    if (!b || !settings) return;
+    var sel = b.querySelector('select'), m = modelInfo(model), levels = (m && m.efforts) || [], def = (m && m.effort) || '';
+    var key = pid + '|' + model, had = (settings.efforts || {})[key];
+    var keep = sel.dataset.model === model && sel.dataset.touched ? sel.value : (had !== undefined ? had : def);
+    b.hidden = !levels.length;
+    sel.innerHTML = '';
+    if (!levels.length) return;
+    if (def === '') { var d = el('option', '', t('effort_service_default')); d.value = ''; sel.appendChild(d); }
+    levels.forEach(function (v) {
+      var o = el('option', '', (T['effort_opt_' + v] || v) + (v === def ? ' ' + t('ai_model_tag_default') : '')); o.value = v; sel.appendChild(o);
+    });
+    if (levels.indexOf(keep) < 0 && !(keep === '' && def === '')) keep = def;
+    sel.value = keep; sel.dataset.model = model;
+  }
+  function effortBox(id) {
+    var b = el('div', ''); b.id = id; b.hidden = true;
+    b.appendChild(el('div', 'plabel', t('effort_label')));
+    var s = el('select'); s.onchange = function () { s.dataset.touched = '1'; }; b.appendChild(s);
+    b.appendChild(el('div', 'note', t('effort_hint')));
+    return b;
+  }
+  function effortOf(id, model) {
+    var b = document.getElementById(id), s = b && b.querySelector('select');
+    return b && !b.hidden && s && s.dataset.model === model ? s.value : null;
+  }
+  // another provider's model: a list read from it (when it answers) and a name field that always decides
+  var cur = 'codex';
+  function preset(id) { var ps = (settings && settings.presets) || []; for (var i = 0; i < ps.length; i++) if (ps[i].id === id) return ps[i]; return null; }
+  function modelInfo(id) { var l = (settings && settings.models) || []; for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
+  function fillNative() {
+    var sel = document.getElementById('nmodelpick'), name = document.getElementById('nmodel'), note = document.getElementById('nmodelnote'),
+        caps = document.getElementById('nmodelcaps');
+    if (!sel || !name) return;
+    var list = settings.models || [];
+    sel.innerHTML = '';
+    var first = el('option', '', list.length ? t('nmodel_pick') : (settings.loading ? t('ai_model_loading') : t('nmodel_none'))); first.value = '';
+    sel.appendChild(first);
+    list.forEach(function (m) {
+      var label = m.name + (m.name !== m.id ? ' (' + m.id + ')' : '');
+      if (m.vision === false) label += ' — ' + t('caps_no_vision_short');
+      if (m.tools === false) label += ' — ' + t('caps_no_tools_short');
+      var o = el('option', '', label); o.value = m.id; sel.appendChild(o);
+    });
+    sel.value = modelInfo(name.value) ? name.value : '';
+    note.className = 'note' + (settings.error ? ' warn' : '');
+    note.textContent = settings.loading ? t('ai_model_loading') : settings.error ? t('nmodel_error_' + settings.error, settings.detail || '') : '';
+    var m = modelInfo(name.value), p = preset(cur) || {};
+    fillEffort('neffort', cur, name.value);
+    var c = m ? { vision: m.vision, tools: m.tools } : { vision: null, tools: null };
+    caps.innerHTML = '';
+    if (name.value) {
+      caps.appendChild(capsLine(c, 'caps'));
+      hints(c, p.local || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:\/]/i.test(document.getElementById('nbase').value)).forEach(function (h) { caps.appendChild(el('div', 'note warn', h)); });
+    }
+  }
+  function askModels() {
+    var b = document.getElementById('nbase'), k = document.getElementById('nkey'), a = document.getElementById('nauth');
+    if (!b) return;
+    settings.loading = true; settings.models = []; settings.error = ''; fillNative();
+    post({ type: 'list_models', provider: cur, base_url: b.value, key: k ? k.value : '', auth: a ? a.value : '' });
   }
   function renderPanel() {
     var it = settings;
     panel.innerHTML = '';
     var head = el('div', 'phead'), x = el('button', '', t('close'));
     head.appendChild(el('h4', '', t('settings_title'))); x.onclick = closePanel; head.appendChild(x); panel.appendChild(head);
-    panel.appendChild(el('div', 'plabel', t('ai_model_choose')));
-    var sel = el('select'); sel.id = 'aimodelpick'; panel.appendChild(sel);
-    var mn = el('div', 'note'); mn.id = 'aimodelnote'; panel.appendChild(mn);
-    panel.appendChild(el('div', 'note', t('ai_model_note', it.default_model, it.precise_model)));
-    fillModels();
-    panel.appendChild(el('div', 'plabel', t('codex_path_label')));
-    var pi = el('input'); pi.type = 'text'; pi.value = it.codex_path || ''; pi.placeholder = it.found_path || ''; panel.appendChild(pi);
-    if (it.found_version) panel.appendChild(el('div', 'note', t('codex_path_found', it.found_version + '  ' + (it.found_path || ''))));
-    var lab = el('label'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!it.local_login;
-    lab.appendChild(cb); lab.appendChild(el('span', '', t('local_login'))); panel.appendChild(lab);
-    panel.appendChild(el('div', 'note', t('local_login_note')));
+    // the provider (D-PLG-006 30): ChatGPT through Codex, an OpenAI-compatible endpoint, Claude / an Anthropic-compatible one
+    panel.appendChild(el('div', 'plabel', t('provider_label')));
+    var ps = el('select'); ps.id = 'provider';
+    [['codex', 'grp_codex'], ['openai', 'grp_openai'], ['anthropic', 'grp_anthropic']].forEach(function (g) {
+      var og = el('optgroup'); og.label = t(g[1]);
+      (it.presets || [{ id: 'codex', kind: 'codex' }]).forEach(function (p) { if (p.kind === g[0]) { var o = el('option', '', provName(p.id)); o.value = p.id; og.appendChild(o); } });
+      ps.appendChild(og);
+    });
+    ps.value = cur; panel.appendChild(ps);
+    ps.onchange = function () { cur = ps.value; settings.models = cur === 'codex' ? it.codex_models : []; settings.error = ''; renderPanel(); if (cur !== 'codex') askModels(); else { settings.loading = true; post({ type: 'list_models', provider: 'codex' }); } };
+    var save = el('button', 'primary', t('save')), cl = el('button', '', t('close')), collect;
+    if (cur === 'codex') {
+      panel.appendChild(el('div', 'note', t('privacy_codex')));
+      panel.appendChild(el('div', 'plabel', t('ai_model_choose')));
+      var sel = el('select'); sel.id = 'aimodelpick'; panel.appendChild(sel);
+      var mn = el('div', 'note'); mn.id = 'aimodelnote'; panel.appendChild(mn);
+      panel.appendChild(el('div', 'note', t('ai_model_note', it.default_model, it.precise_model)));
+      panel.appendChild(effortBox('aieffort'));
+      sel.onchange = function () { fillEffort('aieffort', 'codex', sel.value); };
+      fillModels();
+      panel.appendChild(el('div', 'plabel', t('codex_path_label')));
+      var pi = el('input'); pi.type = 'text'; pi.value = it.codex_path || ''; pi.placeholder = it.found_path || ''; panel.appendChild(pi);
+      if (it.found_version) panel.appendChild(el('div', 'note', t('codex_path_found', it.found_version + '  ' + (it.found_path || ''))));
+      var lab = el('label'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!it.local_login;
+      lab.appendChild(cb); lab.appendChild(el('span', '', t('local_login'))); panel.appendChild(lab);
+      panel.appendChild(el('div', 'note', t('local_login_note')));
+      collect = function () {
+        var r = { type: 'save_settings', provider: 'codex', codex_path: pi.value, local_login: cb.checked, model: sel.value };
+        var e = effortOf('aieffort', sel.value); if (e !== null) r.effort = e;
+        return r;
+      };
+    } else {
+      var p = preset(cur) || {};
+      var pn = el('div', 'note'); panel.appendChild(pn);
+      panel.appendChild(el('div', 'plabel', t('base_url_label')));
+      var bu = el('input'); bu.type = 'text'; bu.id = 'nbase'; bu.value = p.base_url || ''; bu.placeholder = p.default_url || t('base_url_placeholder_' + p.kind);
+      panel.appendChild(bu);
+      var bn = el('div', 'note'); bn.id = 'nbasenote'; panel.appendChild(bn);
+      if (p.default_url) bn.textContent = t('base_url_default', p.default_url);
+      else bn.textContent = t('base_url_hint_' + p.kind);
+      function showPrivacy() { pn.textContent = privacy(cur, bu.value || p.default_url); }
+      showPrivacy();
+      bu.onchange = function () { showPrivacy(); askModels(); };
+      var au = null;
+      if ((p.auth_kinds || []).length) {
+        panel.appendChild(el('div', 'plabel', t('auth_label')));
+        au = el('select'); au.id = 'nauth';
+        p.auth_kinds.forEach(function (k) { var o = el('option', '', t('auth_' + k)); o.value = k; au.appendChild(o); });
+        au.value = p.auth || p.auth_kinds[0]; panel.appendChild(au);
+        if (cur === 'claude') panel.appendChild(el('div', 'note', t('claude_auth_note')));
+      }
+      var kl = el('div', 'plabel', t('key_label')), ki = el('input'); ki.type = 'password'; ki.id = 'nkey'; ki.autocomplete = 'off';
+      ki.placeholder = p.has_key ? t('key_kept') : (p.key === 'optional' ? t('key_optional') : t('key_placeholder'));
+      var kn = el('div', 'note'), forget = null;
+      panel.appendChild(kl); panel.appendChild(ki); panel.appendChild(kn);
+      if (p.has_key) {
+        var fl = el('label'); forget = el('input'); forget.type = 'checkbox';
+        fl.appendChild(forget); fl.appendChild(el('span', '', t('key_forget'))); panel.appendChild(fl);
+      }
+      function keyState() {
+        var console_ = au && au.value === 'console';
+        kl.hidden = ki.hidden = console_ || p.key === 'none';
+        kn.textContent = console_ ? t('auth_console_note') : p.key === 'none' ? t('key_none_note') : t('key_note');
+      }
+      keyState();
+      if (au) au.onchange = function () { keyState(); askModels(); };
+      ki.onchange = function () { if (ki.value) askModels(); };
+      panel.appendChild(el('div', 'plabel', t('nmodel_label')));
+      var ns = el('select'); ns.id = 'nmodelpick'; panel.appendChild(ns);
+      var nr = el('div', 'row'), nm = el('input'), rb = el('button', '', t('nmodel_refresh'));
+      nm.type = 'text'; nm.id = 'nmodel'; nm.value = p.model || p.default_model || ''; nm.placeholder = t('nmodel_placeholder');
+      nr.appendChild(nm); nr.appendChild(rb); panel.appendChild(nr);
+      var nn = el('div', 'note'); nn.id = 'nmodelnote'; panel.appendChild(nn);
+      var nc = el('div', ''); nc.id = 'nmodelcaps'; panel.appendChild(nc);
+      panel.appendChild(effortBox('neffort'));
+      ns.onchange = function () { if (ns.value) { nm.value = ns.value; fillNative(); } };
+      nm.oninput = fillNative;
+      rb.onclick = askModels;
+      fillNative();
+      collect = function () {
+        var r = { type: 'save_settings', provider: cur,
+                 native: { base_url: bu.value.trim() || p.default_url || '', model: nm.value.trim(), auth: au ? au.value : '',
+                           key: ki.hidden ? '' : ki.value, clear_key: !!(forget && forget.checked) } };
+        var e = effortOf('neffort', nm.value.trim()); if (e !== null) r.native.effort = e;
+        return r;
+      };
+    }
     if (it.remembered) {
       var mr = el('div', 'row'), fm = el('button', '', t('forget_mode'));
       mr.appendChild(el('span', 'note', t('remembered_' + it.remembered)));
       fm.onclick = function () { fm.disabled = true; it.remembered = ''; mr.remove(); post({ type: 'forget_mode' }); };
       mr.appendChild(fm); panel.appendChild(mr);
     }
-    var sv = el('div', 'row'), save = el('button', 'primary', t('save')), cl = el('button', '', t('close'));
-    save.onclick = function () { save.disabled = true; post({ type: 'save_settings', codex_path: pi.value, local_login: cb.checked, model: sel.value }); };
+    var sv = el('div', 'row');
+    save.onclick = function () { save.disabled = true; post(collect()); };
     cl.onclick = closePanel;
     sv.appendChild(save); sv.appendChild(cl); panel.appendChild(sv);
   }
   function showSettings(s) {
     var wasOpen = !panel.hidden;
-    settings = s; settings.loading = true;
+    settings = s; settings.loading = true; cur = s.provider || 'codex'; settings.codex_models = s.models;
     renderPanel();
     panel.hidden = false; setBtn.classList.add('on');
     if (wasOpen) flashPanel();
@@ -391,34 +624,64 @@
     }
     if (m.type === 'ai_model') { aiModel = m.state; renderAiModel(); return; }
     if (m.type === 'settings') { showSettings(m.settings || {}); return; }
-    if (m.type === 'settings_models') { if (settings) { settings.models = m.models || []; settings.loading = false; settings.error = m.error || ''; fillModels(); } return; }
+    if (m.type === 'settings_models') {
+      // a list for the provider shown in the panel now (another one's answer that came late is dropped)
+      if (settings && (m.provider || 'codex') === cur) {
+        settings.models = m.models || []; settings.loading = false; settings.error = m.error || ''; settings.detail = m.detail || '';
+        if (cur === 'codex') settings.codex_models = settings.models;
+        fillModels();
+      }
+      return;
+    }
     if (m.type === 'settings_saved') { closePanel(); return; }
+    if (m.type === 'settings_error') {
+      var bn = document.getElementById('nbasenote');
+      if (bn) { bn.className = 'note warn'; bn.textContent = t('base_url_invalid'); }
+      Array.prototype.forEach.call(panel.querySelectorAll('button.primary'), function (b) { b.disabled = false; });
+      return;
+    }
     if (m.type === 'scene') { scene = m.scene; renderModels(); return; }
     if (m.type === 'reset') { items = m.items || []; log.innerHTML = ''; items.forEach(function (i) { log.appendChild(render(i)); }); setBusy(!!m.busy); log.scrollTop = log.scrollHeight; if (m.scene !== undefined) { scene = m.scene; renderModels(); } if (m.ai_model) { aiModel = m.ai_model; renderAiModel(); } return; }
     if (m.type === 'busy') { setBusy(!!m.value); return; }
     if (m.type === 'focus') { input.placeholder = t('modify_placeholder'); input.focus(); return; }
     var shown = null;
     stick(function () {
-      if (m.type === 'item') { items.push(m.item); log.appendChild(render(m.item)); if (m.item.kind === 'action') shown = m.item.id; }
+      if (m.type === 'item') { items.push(m.item); log.appendChild(render(m.item)); if (m.item.kind === 'action') { shown = m.item.id; renderModels(); } }
       else if (m.type === 'append') { var a = find(m.id); if (a) { a.text += m.text; redraw(a); } }
       else if (m.type === 'patch') {
         var p = find(m.id);
         if (p) { for (var k in m.fields) p[k] = m.fields[k]; redraw(p); }
         // a card that now needs the user (or shows its result) comes into view
-        if (p && /^(asking|choosing|waiting|preview|done|failed)$/.test(m.fields.status || '')) shown = p.id;
+        if (p && /^(asking|choosing|removing|waiting|preview|done|failed)$/.test(m.fields.status || '')) shown = p.id;
         if (p && m.fields.status) post({ type: 'shown', card: p.id, status: m.fields.status });
       }
     });
     if (shown) reveal(shown);
   };
+  // a smaller JPEG copy (long side at most 1568 px) for another provider's model: Claude takes at most 5 MB a picture
+  // and none of them needs more; the core keeps working on the original
+  function smallCopy(src, done) {
+    var img = new Image();
+    img.onload = function () {
+      var k = Math.min(1, 1568 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      try { done(c.toDataURL('image/jpeg', 0.88)); } catch (e) { done(''); }
+    };
+    img.onerror = function () { done(''); };
+    img.src = src;
+  }
   function addImage(file) {
     if (!file || !/^image\//.test(file.type)) return;
+    if (!canSee()) { input.placeholder = t('needs_vision'); return; }
     var r = new FileReader();
     r.onload = function () {
-      pending.push(r.result);
+      var entry = { src: r.result, small: '' };
+      pending.push(entry);
+      smallCopy(r.result, function (u) { entry.small = u; });
       var box = el('span', 't'), img = el('img'), x = el('button', 'x', '×');
       img.src = r.result; x.title = t('remove');
-      x.onclick = function () { pending.splice(pending.indexOf(r.result), 1); box.remove(); };
+      x.onclick = function () { pending.splice(pending.indexOf(entry), 1); box.remove(); };
       box.appendChild(img); box.appendChild(x); thumbs.appendChild(box);
     };
     r.readAsDataURL(file);
@@ -427,7 +690,9 @@
     if (busy) { post({ type: 'stop' }); return; }
     var text = input.value.trim();
     if (!text && !pending.length) return;
-    post({ type: 'send', text: text, images: pending.slice() });
+    var msg = { type: 'send', text: text, images: pending.map(function (p) { return p.src; }) };
+    if (native()) msg.model_images = pending.map(function (p) { return p.small; });
+    post(msg);
     input.placeholder = t('placeholder');
     input.value = ''; pending = []; thumbs.innerHTML = '';
   }

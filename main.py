@@ -23,14 +23,15 @@ import webbrowser
 from slicer import Failure
 from slicer.ui import popup, viewport_button
 
-from .aia import actions, appserver, codex_home, detect, jobs, limits
+from .aia import actions, appserver, codex_home, detect, jobs, keystore, limits, native, providers
 
 COMPONENT = "ai-chat"
 VIEW = "chat"
 VERSION = "0.3.3"
 OVERRIDES = "dev-overrides.json"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-NO_WINDOW = 0x08000000
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # creationflags is Windows-only (any other value fails on macOS)
+CORE_NAME = "slicer-ai.exe" if os.name == "nt" else "slicer-ai"
 DEFAULT_MODEL = "gpt-6.2-sol"
 PRECISE_MODEL = "gpt-6.2-astra"
 RECOMMENDED_MODELS = (DEFAULT_MODEL, PRECISE_MODEL)
@@ -68,10 +69,25 @@ def model_entries(raw):
             continue
         modalities = m.get("inputModalities")
         why = "no_image" if isinstance(modalities, list) and "image" not in modalities else ""
-        out.append({"id": mid, "name": str(m.get("displayName") or mid), "effort": str(m.get("defaultReasoningEffort") or ""),
+        default = str(m.get("defaultReasoningEffort") or "")
+        efforts = _efforts(m.get("supportedReasoningEfforts"))
+        if default and default not in efforts:
+            efforts.append(default)
+        out.append({"id": mid, "name": str(m.get("displayName") or mid), "effort": default, "efforts": efforts,
                     "default": bool(m.get("isDefault")), "usable": not why, "why": why})
     rank = {m: i for i, m in enumerate(RECOMMENDED_MODELS)}
     return sorted(out, key=lambda e: rank.get(e["id"], len(rank)))
+
+
+def _efforts(raw):
+    """supportedReasoningEfforts of a model/list entry as a list of effort names, in Codex's order. Codex 0.174 gives
+    ReasoningEffortOption objects {reasoningEffort, description}; plain strings (older or other builds) are taken too."""
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        name = e.get("reasoningEffort") or e.get("effort") if isinstance(e, dict) else e
+        if isinstance(name, str) and name and name not in out:
+            out.append(name)
+    return out
 
 
 def choose_model(wanted, entries):
@@ -89,6 +105,16 @@ def choose_model(wanted, entries):
     if pick is None:
         return wanted, "", wanted
     return pick["id"], pick["effort"], wanted
+
+
+def _brief(tool, ai):
+    """One plain line in place of a read-only tool's long technical answer on its card (owner 12-15: "Read the model"
+    listed every object with its size); the page keeps the full text behind "Show details". None: the summary as it is."""
+    if tool == "model_context":
+        objects = ((ai.get("data") or {}).get("objects")) or []
+        plates = {o.get("plate") for o in objects if isinstance(o, dict) and o.get("plate") is not None}
+        return {"key": "brief_context" if plates else "brief_context_one", "n": len(objects), "p": len(plates)}
+    return None
 
 
 def _picture_url(path):
@@ -126,8 +152,19 @@ IMAGE_LABELS = ("compare", "front", "iso", "reference", "diff", "after", "overla
                 "regions_photo", "regions_view", "palettes", "palette")
 
 
+def _cfg(app):
+    """The app's provider (a test's stand-in app without one: Codex)."""
+    fn = getattr(app, "provider", None)
+    return fn() if fn else providers.resolve({})
+
+
+def _caps(app, model):
+    fn = getattr(app, "caps", None)
+    return fn(model) if fn else {"vision": True, "tools": True}
+
+
 class Need(Exception):
-    """Codex cannot run yet: no_codex, unverified, sign_in, or failed: detail."""
+    """Codex cannot run yet: no_codex, unverified, sign_in, or failed: detail; another provider: key_missing, base_url."""
 
 
 class Conversation:
@@ -218,9 +255,11 @@ class Conversation:
         model the thread runs on now (different: the choice takes effect from the next message); missing is a chosen model
         the account cannot use."""
         model, effort, missing = self.app.model_preview()
-        if self.model_name == model and self.model_effort:
-            effort = self.model_effort
-        return {"model": model, "effort": effort, "missing": missing, "running": self.model_name}
+        if not effort and self.model_name == model and self.model_effort and _cfg(self.app)["kind"] == providers.CODEX:
+            effort = self.model_effort   # no choice known (list not read yet): what the running thread uses
+        cfg = _cfg(self.app)
+        return {"model": model, "effort": effort, "missing": missing, "running": self.model_name, "provider": cfg["id"],
+                "caps": _caps(self.app, model), "local": cfg["local"]}
 
     def post_model(self):
         self.outbox.put({"type": "ai_model", "state": self.model_state()})
@@ -236,14 +275,16 @@ class Conversation:
         """turn/start fields that move the thread to the model chosen since it started (from this turn on), else {}."""
         model, effort, missing = self.app.model(self.client)
         self.warn_model(missing, model)
-        if not model or model == self.model_name:
+        if not model or (model == self.model_name and (not effort or effort == self.model_effort)):
             return {}
-        self.app.log("model %s -> %s %s" % (self.model_name, model, effort))
-        self.model_name, self.model_effort = model, effort
-        self.post_model()
-        out = {"model": model}
+        self.app.log("model %s %s -> %s %s" % (self.model_name, self.model_effort, model, effort))
+        out = {}
+        if model != self.model_name:
+            out["model"] = model
         if effort:
-            out["effort"] = effort
+            out["effort"] = effort   # Codex: "for this turn and subsequent turns"; another provider: its request field
+        self.model_name, self.model_effort = model, effort or (self.model_effort if model == self.model_name else "")
+        self.post_model()
         return out
 
     def refresh_models(self):
@@ -284,7 +325,11 @@ class Conversation:
         objs = self.scene.get("objects") or []
         zh = self.app.lang.startswith("zh")
         i = self.current_object()
-        if i is not None:
+        if self.assembling():
+            # assembling works on the whole project; the list shows "whole project" (owner 12-15)
+            line = ("[当前模型] 正在拼装：作用于整个工程（所有盘上的 %d 个模型），和选中的模型无关" if zh else
+                    "[current model] assembling: the whole project (all %d models on every plate); the selection does not matter") % len(objs)
+        elif i is not None:
             o = next((x for x in objs if x.get("index") == i), {})
             plate = o.get("plate")
             where = ("（盘 %d）" % (plate + 1) if zh else " (plate %d)" % (plate + 1)) if isinstance(plate, int) else ""
@@ -300,6 +345,14 @@ class Conversation:
         else:
             line = ("[当前模型] 未选择（工程里有 %d 个模型）" if zh else "[current model] none selected (the project has %d models)") % len(objs)
         return line + "\n"
+
+    def assembling(self):
+        """The latest action of this chat is an assembly one (find_parts, assemble_parts, remove_parts, D-PLG-006 29)."""
+        with self.lock:
+            for it in reversed(self.items):
+                if it["kind"] == "action":
+                    return it.get("tool") in actions.ASSEMBLY
+        return False
 
     def pick(self, index):
         """The list's choice: the app selects that object (the 3D view shows it; on_scene then brings the list along)."""
@@ -343,6 +396,9 @@ class Conversation:
         if self.limit_turn == self.turn_serial:
             return
         self.limit_turn = self.turn_serial
+        cfg = _cfg(self.app)
+        if cfg["kind"] != providers.CODEX:
+            found["provider"] = cfg["id"]     # the card names the provider and its own remedy, not Codex
         if found["reason"] in limits.TIMED:
             found["resets_at"] = limits.resets_at(self.rate_limits)
         item = self.add("limit", **found)
@@ -395,6 +451,18 @@ class Conversation:
                 return self.client
         if getattr(self.app, "stopping", False):
             raise Need("failed: the assistant is being unloaded")
+        cfg = _cfg(self.app)
+        if cfg["kind"] != providers.CODEX:
+            # another provider (D-PLG-006 30): the plugin's own loop, no process; the same notifications as Codex
+            if providers.valid_base_url(cfg["base_url"]):
+                raise Need("base_url")
+            key = keystore.load(self.app.data_dir, cfg["id"], providers.host_of(cfg["base_url"]))
+            if not key and cfg["key_kind"] == "required" and cfg.get("auth") != "console":
+                raise Need("key_missing")
+            client = self.app.native_client(cfg, key, self._on_notice, self._on_request, self._on_exit)
+            with self.lock:
+                self.client, self.job = client, None
+            return client
         codex = self.app.codex_path()
         self.app.prepare_home()
         argv = [codex]
@@ -425,6 +493,8 @@ class Conversation:
         params = {"model": model, "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": True, "cwd": self.folder,
                   "baseInstructions": actions.INSTRUCTIONS_ZH if self.app.lang.startswith("zh") else actions.INSTRUCTIONS_EN,
                   "dynamicTools": actions.dynamic_tools()}
+        if isinstance(client, native.NativeClient):
+            params["effort"] = effort   # another provider: its request field from the first message (Codex: turn/start)
         try:
             result = client.start_thread(params)
         except appserver.AppServerError as ex:
@@ -464,6 +534,12 @@ class Conversation:
             self.app.log("codex exited %s: %s" % (code, stderr[-2000:]))
 
     def _on_notice(self, method, params):
+        if method == "vela/notice":
+            # another provider's own card (aia/native.py): no model, no tools, no pictures, refused, ...
+            self.close_stream()
+            self.add("provider_notice", code=str(params.get("code") or ""), text=str(params.get("text") or ""),
+                     provider=_cfg(self.app)["id"])
+            return
         if method == "item/agentMessage/delta":
             self.streamed.add(params.get("itemId"))
             self.stream("agent", params.get("delta") or "")
@@ -473,6 +549,8 @@ class Conversation:
             self.turn_id = (params.get("turn") or {}).get("id")
         elif method == "turn/completed":
             turn = params.get("turn") or {}
+            if turn.get("id") and self.turn_id and turn.get("id") != self.turn_id:
+                return   # the end of an earlier turn (a dropped connection's) must not end this one
             if turn.get("status") == "failed":
                 self.report_error(turn.get("error") or {}, "turn_failed")
             self.turn_done.set()
@@ -545,6 +623,9 @@ class Conversation:
         if flow == "choice":
             self._choose_way(rid, tool, args, shown, serial)
             return
+        if flow == "remove":
+            self._ask_remove(rid, tool, args, shown)
+            return
         if flow == "preview":
             mode, card = self._choose_mode(tool, shown, picture)
             if mode is None:
@@ -572,6 +653,11 @@ class Conversation:
             result = {"ok": False, "error": {"code": "core_failed", "message": str(ex)}}
         ai, ui = actions.split(result)
         self._show_result(card["id"], ai, ui)
+        if ai.get("ok") and ui.get("stage") == "done" and ui.get("unused"):
+            # the parts the assembly left over (D-PLG-006 29): the plugin asks the user itself
+            self._offer_remove(ui["unused"])
+            ai = dict(ai, next="The plugin is asking the user on a card whether to delete or keep the parts the assembly did "
+                               "not use (delete first). Do not ask about them and do not call remove_parts now.")
         if self.stopped_serial == serial and ai.get("ok") and ui.get("stage") in ("preview", "done"):
             # the user pressed Stop while the core worked: the model never gets this answer; the next message tells it
             # (else it calls the action again)
@@ -616,6 +702,65 @@ class Conversation:
             self.client.respond(rid, actions.tool_result(answer))
         except appserver.AppServerError:
             pass
+
+    def _ask_remove(self, rid, tool, args, shown):
+        """The parts an assembly left over (D-PLG-006 29): the card asks "delete or keep" with buttons, delete first (the
+        owner's default); only Delete runs the core."""
+        card = self.add("action", tool=tool, args=shown, image="", status="removing")
+        auto = self.app.overrides.get("auto_remove") or "delete"   # tests only
+        decision, _ = self._wait(card["id"], auto=auto)
+        if decision != "delete":
+            self.patch(card["id"], status="done", summary="", kept=True)
+            self.app.log("card %s kept" % card["id"])
+            answer = {"ok": True, "kept": True, "note": "The user keeps these parts; they stay in the project. Do not ask again."}
+            try:
+                self.client.respond(rid, actions.tool_result(answer))
+            except appserver.AppServerError:
+                pass
+            return
+        self.patch(card["id"], status="running")
+        try:
+            result = self.run_core(tool, args, card["id"])
+        except Exception as ex:
+            self.app.log("core failed: %r" % (ex,))
+            result = {"ok": False, "error": {"code": "core_failed", "message": str(ex)}}
+        ai, ui = actions.split(result)
+        self._show_result(card["id"], ai, ui)
+        try:
+            self.client.respond(rid, actions.tool_result(ai))
+        except appserver.AppServerError:
+            pass
+
+    def _offer_remove(self, unused):
+        """After an assembly was written: a card listing the parts it did not use, "delete" (the default) or "keep"
+        (owner 12-15). Runs on its own thread; the model hears the outcome with the user's next message."""
+        # the objects are named by their ids: the list may change before the user answers (an undo, a deletion)
+        ids = [int(u["id"]) for u in unused if isinstance(u, dict) and u.get("id") is not None]
+        if not ids:
+            return
+        shown = {"objects": ["#%s %s" % (u.get("object"), u.get("name") or "") for u in unused if isinstance(u, dict)]}
+
+        def work():
+            card = self.add("action", tool="remove_parts", args=shown, image="", status="removing")
+            auto = self.app.overrides.get("auto_remove") or "delete"   # tests only
+            decision, _ = self._wait(card["id"], auto=auto)
+            if decision != "delete":
+                self.patch(card["id"], status="done", summary="", kept=True)
+                with self.lock:
+                    self.notes.append(("kept", card, ""))
+                self.set_badge("busy" if self.busy else "none")
+                return
+            self.patch(card["id"], status="running")
+            try:
+                result = self.run_core("remove_parts", {"ids": ids}, card["id"])
+            except Exception as ex:
+                result = {"ok": False, "error": {"code": "core_failed", "message": str(ex)}}
+            ai, ui = actions.split(result)
+            self._show_result(card["id"], ai, ui)
+            with self.lock:
+                self.notes.append(("removed" if ai.get("ok") else "remove_failed", card, ui.get("summary") or ""))
+            self.set_badge("busy" if self.busy else "unread")
+        threading.Thread(target=work, name="ai-remove", daemon=True).start()
 
     def _wait(self, card_id, auto=None):
         """Blocks until the card's buttons decide (or the turn is stopped: "cancel"). auto: tests only."""
@@ -680,10 +825,13 @@ class Conversation:
             self._auto_review(card_id)
             return
         self.app.log("card %s %s" % (card_id, "done" if ok else "failed: " + str(message)[:200]))
-        hint = "pick_other_model" if ui.get("unsuitable") else "choose_model" if ui.get("choose_model") else ""
+        hint = ("pick_other_model" if ui.get("unsuitable") else "choose_model" if ui.get("choose_model")
+                else "core_outdated" if ui.get("core_outdated") else "")
         # a failure with a question for the user shows that (in plain words), not the core's technical message
-        summary = ui.get("summary") or ("" if not ok and ai.get("ask") else message)
-        self.patch(card_id, status="done" if ok else "failed", summary=summary, hint=hint,
+        summary = ui.get("summary") or ("" if not ok and (ai.get("ask") or ui.get("core_outdated")) else message)
+        with self.lock:
+            tool = next((it.get("tool") for it in self.items if it["id"] == card_id), None)
+        self.patch(card_id, status="done" if ok else "failed", summary=summary, hint=hint, brief=_brief(tool, ai) if ok else None,
                    ask=ai.get("ask"), images=_card_images(ui) if ok else [],
                    step=ui.get("step") or "", undoable=bool(ui.get("undoable")),
                    lines=ui.get("lines") or [] if ok else [], warnings=ui.get("warnings") or [] if ok else [])
@@ -732,6 +880,8 @@ class Conversation:
                     self.patch(card_id, status="done", summary=ui.get("summary") or "", images=_card_images(ui) or card.get("images"),
                                step=ui.get("step") or "", undoable=bool(ui.get("undoable")), ask=None)
                     self.notes.append(("applied", card, ui.get("summary") or ""))
+                    if ui.get("unused"):
+                        self._offer_remove(ui["unused"])
                     delay = self.app.overrides.get("auto_undo")
                     if ui.get("undoable") and delay is not None and delay is not False:
                         threading.Timer(float(delay), lambda: self.undo_card(card_id)).start()
@@ -814,14 +964,20 @@ class Conversation:
                               "cancelled": "用户取消了 %s 的预览，模型没有改动。" % name,
                               "late_preview": "用户按“停止”之后，你刚才调用的 %s 算完了：效果图已经出来了，在卡片上等用户确认（应用 / 修改 / 取消），"
                                               "还没有写入模型。不要再调用一次。" % name,
-                              "late_done": "用户按“停止”之后，你刚才调用的 %s 完成了，已经写入模型。%s 不要再调用一次。" % (name, summary)}[what])
+                              "late_done": "用户按“停止”之后，你刚才调用的 %s 完成了，已经写入模型。%s 不要再调用一次。" % (name, summary),
+                              "removed": "用户在卡片上选了删除拼装没用上的零件，已删除（可撤销）。%s" % summary,
+                              "kept": "用户在卡片上选了保留拼装没用上的零件，不要再问。",
+                              "remove_failed": "删除拼装没用上的零件没有成功：%s" % summary}[what])
             else:
                 lines.append({"applied": "The user pressed Apply on the %s preview; it was written. %s" % (name, summary),
                               "modify": "The user pressed Modify on the %s preview (nothing written); their message says what to change: call it again with the same picture." % name,
                               "cancelled": "The user cancelled the %s preview; nothing was changed." % name,
                               "late_preview": "Your last %s call finished after the user pressed Stop: its preview is ready on the card, "
                                               "waiting for the user (Apply / Modify / Cancel); nothing written yet. Do not call it again." % name,
-                              "late_done": "Your last %s call finished after the user pressed Stop and was written. %s Do not call it again." % (name, summary)}[what])
+                              "late_done": "Your last %s call finished after the user pressed Stop and was written. %s Do not call it again." % (name, summary),
+                              "removed": "On the card the user chose to delete the parts the assembly did not use; they were deleted (can be undone). %s" % summary,
+                              "kept": "On the card the user chose to keep the parts the assembly did not use; do not ask again.",
+                              "remove_failed": "Deleting the parts the assembly did not use failed: %s" % summary}[what])
         if not lines:
             return ""
         return ("[插件消息] " if zh else "[plugin] ") + " ".join(lines) + "\n\n"
@@ -890,8 +1046,14 @@ class Conversation:
 
     # ------------------------------------------------------------------ turns
 
-    def send(self, text, images):
+    def send(self, text, images, model_images=None):
+        """A message of the user. model_images: the page's smaller copies of the pictures (another provider only), kept
+        beside each picture for the AI model (aia/native.py); the core keeps working on the originals."""
         if self.busy:
+            return
+        if images and _cfg(self.app)["kind"] != providers.CODEX and _caps(self.app, self.app.model_preview()[0]).get("vision") is False:
+            # the page greys the attach button out; a pasted picture still lands here
+            self.add("provider_notice", code="needs_vision", text="", provider=_cfg(self.app)["id"])
             return
         saved = []
         for i, data_url in enumerate(images or []):
@@ -906,6 +1068,15 @@ class Conversation:
             with open(path, "wb") as f:
                 f.write(raw)
             saved.append(path)
+            small = (model_images or [])[i] if i < len(model_images or []) else None
+            if small:
+                h2, _, b2 = str(small).partition(",")
+                if h2.startswith("data:image/jpeg"):
+                    try:
+                        with open(path + native.MODEL_COPY, "wb") as f:
+                            f.write(base64.b64decode(b2))
+                    except (OSError, ValueError) as ex:
+                        self.app.log("model copy not kept: %r" % (ex,))
         self.add("user", text=text or "", images=list(images or []), paths=saved)
         self._start_turn(text or "", saved)
 
@@ -978,6 +1149,8 @@ class Conversation:
                 self.add("setup", **self.app.setup_card())
             elif code == "sign_in":
                 self.add("login", state="needed")
+            elif code in ("key_missing", "base_url"):
+                self.add("provider_notice", code=code, text="", provider=_cfg(self.app)["id"])
             else:
                 self.add("error", code="codex_failed", text=code)
         except appserver.AppServerError as ex:
@@ -1167,8 +1340,16 @@ class Assistant:
         given = self.overrides.get("core_exe")
         if given:
             return given
-        exe = os.path.join(self.core_dir, "slicer-ai.exe")
-        return exe if os.path.isfile(exe) else None
+        exe = os.path.join(self.core_dir, CORE_NAME)
+        if not os.path.isfile(exe):
+            return None
+        if os.name != "nt" and not os.access(exe, os.X_OK):
+            # a zip keeps no Unix mode on every unpacker: the program gets its execute bit back here
+            try:
+                os.chmod(exe, os.stat(exe).st_mode | 0o755)
+            except OSError as ex:
+                self.log("core not executable: %r" % (ex,))
+        return exe
 
     def wanted_model(self):
         """The AI model the user chose in the settings; before 0.4.9 only "precise" was stored (D-PLG-006 9)."""
@@ -1178,26 +1359,144 @@ class Assistant:
         return PRECISE_MODEL if self.settings.get("precise") else DEFAULT_MODEL
 
     def models(self, client, refresh=False):
-        """The account's model list (model_entries), read once per Codex start unless refresh; on failure the last one."""
+        """The account's model list (model_entries), read once per Codex start unless refresh; on failure the last one.
+        Another provider: its own list (aia/native.py, with what each model can do); one that does not answer leaves an
+        empty list (the chosen model is used as it is, not asked again every message)."""
+        mine = getattr(client, "native", False)
         with self.lock:
             if self.model_list is not None and not refresh:
                 return self.model_list
         try:
-            entries = model_entries(client.models())
+            entries = client.models() if mine else model_entries(client.models())
         except appserver.AppServerError as ex:
             self.log("model/list failed: %s" % ex)
             if refresh:
                 raise
+            if mine:
+                with self.lock:
+                    self.model_list = self.model_list or []
             return self.model_list
         with self.lock:
             self.model_list = entries
         return entries
 
     def model_preview(self):
-        """(model, effort, missing) from what is known now (no Codex call): what the page shows."""
+        """(model, effort, missing) from what is known now (no Codex call): what the page shows and the next turn uses.
+        effort: the one the user chose for this model (remembered per model, D-PLG-006 31) when the model takes it, else
+        the model's own default; "" when it takes none or is not known yet."""
         if self.test_model():
             return self.overrides.get("model") or DEFAULT_MODEL, "", ""
-        return choose_model(self.wanted_model(), self.model_list)
+        cfg = self.provider()
+        if cfg["kind"] != providers.CODEX:
+            model = self.native_model(cfg)
+            return model, self.native_effort(cfg, model), ""
+        model, _default, missing = choose_model(self.wanted_model(), self.model_list)
+        return model, self.chosen_effort(cfg, model), missing
+
+    def model_levels(self, cfg, model):
+        """(levels, default) of a model: the reasoning efforts it takes and its own default ("" = the service decides)."""
+        e = next((x for x in self.model_list or [] if x.get("id") == model), None)
+        if cfg["kind"] == providers.CODEX:
+            return (tuple(e.get("efforts") or ()), e.get("effort") or "") if e else ((), "")
+        if cfg["kind"] == "anthropic":
+            if cfg["base_url"] != providers.OFFICIAL_ANTHROPIC or not model:
+                return (), ""
+            levels = tuple(e.get("efforts") or ()) if e is not None else providers.claude_levels(model)
+            return levels, (e.get("effort") if e is not None and e.get("effort") in levels else providers.claude_default(model, levels))
+        levels = tuple(e.get("efforts") or ()) if e is not None else providers.openai_levels(cfg["id"], model, cfg["base_url"])
+        return levels, ""
+
+    def chosen_effort(self, cfg, model):
+        """The effort of the next turn for model of the provider cfg (see model_preview)."""
+        levels, default = self.model_levels(cfg, model)
+        remembered = (self.settings.get("efforts") or {}).get(providers.effort_key(cfg["id"], model))
+        return providers.pick_effort(remembered, levels, default)
+
+    # ------------------------------------------------------------------ the model provider (D-PLG-006 30)
+
+    def provider(self):
+        """The chosen provider (providers.resolve: no secret in it)."""
+        return providers.resolve(self.settings)
+
+    def native_client(self, cfg, key, on_notice, on_request, on_exit):
+        """The loop of another provider; tests set endpoint_factory(cfg, key) to give it a stubbed endpoint."""
+        factory = getattr(self, "endpoint_factory", None)
+        return native.NativeClient(cfg, key, on_notice, on_request, on_exit, log=self.log,
+                                   endpoint=factory(cfg, key) if factory else None, known=self.model_list)
+
+    def native_model(self, cfg):
+        """The model of another provider: the one written or picked in the settings; else from its list the first that sees
+        pictures and calls tools, else the first that calls tools, else the first."""
+        if cfg["model"]:
+            return cfg["model"]
+        entries = self.model_list or []
+        for good in (lambda e: e.get("vision") and e.get("tools") is not False, lambda e: e.get("tools") is not False, lambda e: True):
+            for e in entries:
+                if good(e):
+                    return e["id"]
+        return ""
+
+    def native_effort(self, cfg, model):
+        """The effort the requests set (Claude on the official endpoint: output_config.effort; OpenAI-compatible:
+        reasoning_effort where the model takes it, D-PLG-006 31); "" when none is sent."""
+        if not model:
+            return ""
+        return self.chosen_effort(cfg, model)
+
+    def caps(self, model):
+        """What the model of the next message can do: {"vision", "tools"} True / False / None (unknown)."""
+        cfg = self.provider()
+        if cfg["kind"] == providers.CODEX:
+            return {"vision": True, "tools": True}   # the Codex list offers only models that take pictures (model_entries)
+        for e in self.model_list or []:
+            if e.get("id") == model:
+                return {"vision": e.get("vision"), "tools": e.get("tools")}
+        return providers.guess(cfg["id"], model, cfg["base_url"])
+
+    def provider_card(self):
+        """The first card of a chat with another provider: which one, which model, where the data goes."""
+        cfg = self.provider()
+        model = self.model_preview()[0]
+        return {"provider": cfg["id"], "model": model, "base_url": cfg["base_url"], "local": cfg["local"], "caps": self.caps(model)}
+
+    def preview_models(self, conv, data):
+        """The settings panel asks for the model list of a provider as typed there (not saved yet): read in the background,
+        answered with settings_models tagged with the provider. The typed key is used for this call only."""
+        pid = data.get("provider")
+        if pid not in providers.PRESETS:
+            return
+        if pid == providers.CODEX:
+            if self.provider()["kind"] == providers.CODEX:
+                conv.refresh_models()
+            else:
+                # Codex is not running for this chat: its list is read once it is chosen and saved
+                conv.outbox.put({"type": "settings_models", "models": [], "error": "after_save"})
+            return
+
+        def run():
+            p = providers.PRESETS[pid]
+            base = str(data.get("base_url") if data.get("base_url") is not None else p.get("base_url", "")).strip()
+            cfg = providers.resolve({"provider": pid, "providers": {pid: {"base_url": base, "auth": data.get("auth"), "model": ""}}})
+            models, error, detail = [], "", ""
+            if providers.valid_base_url(base or cfg["base_url"]):
+                error = "base_url"
+            else:
+                # a kept key only for the address it was given for (a changed address in the panel does not get it)
+                key = str(data.get("key") or "").strip() or keystore.load(self.data_dir, pid, providers.host_of(cfg["base_url"]))
+                if not key and cfg["key_kind"] == "required" and cfg["auth"] != "console":
+                    error = "key_missing"
+                else:
+                    try:
+                        models = self.native_client(cfg, key, lambda *a: None, lambda *a: None, lambda *a: None).models()
+                    except appserver.AppServerError as ex:
+                        error, detail = "failed", str(ex)[:300]
+            current = self.provider()
+            if not error and current["id"] == pid and current["base_url"] == cfg["base_url"]:
+                with self.lock:
+                    self.model_list = models
+            conv.outbox.put({"type": "settings_models", "models": models, "error": error, "detail": detail, "provider": pid})
+            conv.post_model()
+        threading.Thread(target=run, name="ai-provider-models", daemon=True).start()
 
     def model(self, client):
         """(model, effort, missing) of the next turn: the chosen model when the account lists it (choose_model)."""
@@ -1207,29 +1506,85 @@ class Assistant:
 
     def settings_view(self, conv):
         f = self.resolve() or {}
+        cfg = self.provider()
+        own = self.settings.get("providers") or {}
+        presets = []
+        for pid in providers.ORDER:
+            p = providers.PRESETS[pid]
+            mine = own.get(pid) or {}
+            r = providers.resolve({"provider": pid, "providers": own})
+            presets.append({"id": pid, "kind": p["kind"], "default_url": p.get("base_url", ""), "base_url": r.get("base_url", ""),
+                            "key": p.get("key", "none"), "auth_kinds": list(p.get("auth") or ()), "auth": r.get("auth", ""),
+                            "default_model": p.get("model", ""), "model": str(mine.get("model") or ""),
+                            "has_key": pid != providers.CODEX and keystore.has(self.data_dir, pid, providers.host_of(r.get("base_url", "")))})
         return {"codex_path": self.settings.get("codex_path", ""), "local_login": bool(self.settings.get("local_login")),
-                "model": self.wanted_model(), "models": self.model_list, "default_model": DEFAULT_MODEL,
-                "precise_model": PRECISE_MODEL, "found_version": f.get("version", ""), "found_path": f.get("path", ""),
-                "remembered": conv.remembered or ""}
+                "model": self.wanted_model(), "models": self.model_list if cfg["kind"] == providers.CODEX else None,
+                "default_model": DEFAULT_MODEL, "precise_model": PRECISE_MODEL, "found_version": f.get("version", ""),
+                "found_path": f.get("path", ""), "remembered": conv.remembered or "", "provider": cfg["id"], "presets": presets,
+                "efforts": dict(self.settings.get("efforts") or {})}
 
     def apply_settings(self, ctx, conv, data):
         """The panel's Save. A new Codex path or sign-in choice restarts Codex (and its model list); a new model takes
-        effect with the next message of every chat (turn/start carries it), the conversation goes on."""
-        path = str(data.get("codex_path") or "").strip().strip('"')
-        login = bool(data.get("local_login"))
-        model = data.get("model")
-        known = [e["id"] for e in (self.model_list or [])]
-        if not isinstance(model, str) or not model or len(model) > 100 or (known and model not in known and model != self.wanted_model()):
+        effect with the next message of every chat (turn/start carries it), the conversation goes on. Another provider
+        (D-PLG-006 30.5): its base URL, sign-in kind and model go to the settings, its key to the key store (never to the
+        settings); a new provider, address, sign-in or key restarts every chat's connection (the transcript stays)."""
+        old = self.provider()
+        pid = data.get("provider") if data.get("provider") in providers.PRESETS else old["id"]
+        changes = {"provider": pid}
+        renew = pid != old["id"]
+        if pid != providers.CODEX:
+            nat = data.get("native") if isinstance(data.get("native"), dict) else {}
+            p = providers.PRESETS[pid]
+            base = str(nat.get("base_url") or "").strip().rstrip("/")
+            if providers.valid_base_url(base):
+                conv.outbox.put({"type": "settings_error", "code": "base_url"})
+                return
+            auth = nat.get("auth") if nat.get("auth") in (p.get("auth") or ()) else ((p.get("auth") or ("",))[0])
+            model = str(nat.get("model") or "").strip()[:200]
+            own = dict(self.settings.get("providers") or {})
+            before = providers.resolve({"provider": pid, "providers": own})
+            own[pid] = {"base_url": base, "model": model, "auth": auth}
+            changes["providers"] = own
+            key = nat.get("key")
+            if isinstance(key, str) and key.strip():
+                keystore.save(self.data_dir, pid, key.strip(), providers.host_of(base))
+                renew = True
+            elif nat.get("clear_key"):
+                keystore.save(self.data_dir, pid, "")
+                renew = True
+            renew = renew or base != before["base_url"] or auth != before["auth"]
+            path = self.settings.get("codex_path") or ""
+            login = bool(self.settings.get("local_login"))
             model = self.wanted_model()
+        else:
+            path = str(data.get("codex_path") or "").strip().strip('"')
+            login = bool(data.get("local_login"))
+            model = data.get("model")
+            known = [e["id"] for e in (self.model_list or [])] if old["kind"] == providers.CODEX else []
+            if not isinstance(model, str) or not model or len(model) > 100 or (known and model not in known and model != self.wanted_model()):
+                model = self.wanted_model()
         restart = path != (self.settings.get("codex_path") or "") or login != bool(self.settings.get("local_login"))
-        self.save_settings(ctx, codex_path=path, local_login=login, model=model, precise=model == PRECISE_MODEL)
-        if restart:
-            with self.lock:
-                self.model_list = None
-            conv.stop_client()   # the next message starts Codex with the new settings
-            conv.add("setup", **self.setup_card())
+        effort_model = model if pid == providers.CODEX else changes["providers"][pid]["model"]
+        effort = data.get("effort") if pid == providers.CODEX else nat.get("effort")
+        if isinstance(effort, str) and len(effort) <= 20 and effort_model and (effort == "" or effort.isalpha()):
+            # the reasoning effort chosen for this model, remembered per provider and model (D-PLG-006 31)
+            efforts = dict(self.settings.get("efforts") or {})
+            efforts[providers.effort_key(pid, effort_model)] = effort
+            changes["efforts"] = efforts
+        self.save_settings(ctx, codex_path=path, local_login=login, model=model, precise=model == PRECISE_MODEL, **changes)
         with self.lock:
             conversations = list(self.conversations.values())
+        if restart or renew:
+            with self.lock:
+                self.model_list = None
+            for c in conversations:
+                c.stop_client()   # the next message starts with the new settings
+                if renew and c is not conv and c.items:
+                    c.add("status", code="provider_changed")
+            if pid == providers.CODEX:
+                conv.add("setup", **self.setup_card())
+            else:
+                conv.add("provider", **self.provider_card())
         conv.outbox.put({"type": "settings_saved"})
         for c in conversations:
             c.post_model()
@@ -1353,20 +1708,24 @@ class ChatPopup:
         if kind == "ready":
             conv.outbox.put({"type": "strings", "strings": _strings(ctx)})
             conv.outbox.put(conv.snapshot())
-            if not conv.items:
+            if not conv.items and APP.provider()["kind"] != providers.CODEX:
+                conv.add("provider", **APP.provider_card())
+                if APP.overrides.get("auto_prompt"):   # tests only
+                    conv.send_files(APP.overrides["auto_prompt"], APP.overrides.get("auto_images") or [])
+            elif not conv.items:
                 card = APP.setup_card()
                 conv.add("setup", **card)
                 if card["state"] == "ready" and APP.overrides.get("auto_prompt"):   # tests only
                     conv.send_files(APP.overrides["auto_prompt"], APP.overrides.get("auto_images") or [])
         elif kind == "send":
-            conv.send((data.get("text") or "").strip(), data.get("images") or [])
+            conv.send((data.get("text") or "").strip(), data.get("images") or [], data.get("model_images") or None)
         elif kind == "stop":
             conv.stop()
         elif kind == "view":
             conv.view_images(ctx, data.get("card"), data.get("index"))
         elif kind == "action":
             decision = data.get("decision")
-            conv.decide(data.get("card"), decision if decision in ("run",) + actions.MODES + actions.WAYS else "cancel",
+            conv.decide(data.get("card"), decision if decision in ("run",) + actions.MODES + actions.WAYS + actions.REMOVE else "cancel",
                         data.get("remember"))
         elif kind == "review":
             conv.review(data.get("card"), data.get("decision"))
@@ -1389,7 +1748,14 @@ class ChatPopup:
             # one settings panel over the chat, not a message (0.4.9): the page opens it with these values; the
             # account's model list follows when Codex has read it
             conv.outbox.put({"type": "settings", "settings": APP.settings_view(conv)})
-            conv.refresh_models()
+            cfg = APP.provider()
+            if cfg["kind"] == providers.CODEX:
+                conv.refresh_models()
+            else:
+                APP.preview_models(conv, {"provider": cfg["id"], "base_url": cfg["base_url"], "auth": cfg["auth"]})
+        elif kind == "list_models":
+            # the panel's provider or address changed (not saved yet): that provider's list
+            APP.preview_models(conv, data)
         elif kind == "save_settings":
             APP.apply_settings(ctx, conv, data)
         elif kind == "new_chat":

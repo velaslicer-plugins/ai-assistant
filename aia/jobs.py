@@ -1,10 +1,21 @@
 """Windows job objects: the agent and everything it starts (codex app-server, its commands) live in a job that is killed
-when the plugin stops it or when the app ends (the handle closes with the process: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)."""
+when the plugin stops it or when the app ends (the handle closes with the process: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
+
+macOS: no job objects. Each process is started in a session of its own (start_new_session, so its process group id is
+its pid) and kill() ends every added group with SIGKILL. A crash of the app itself kills nothing: Codex app-server and
+the core end on their own when their stdin closes."""
 
 import ctypes
 import os
+import signal
 import threading
-from ctypes import wintypes
+
+if os.name == "nt":
+    from ctypes import wintypes
+else:   # the structures below are only declared there (ctypes.wintypes is Windows-only on older Pythons)
+    class wintypes:
+        DWORD = ctypes.c_uint32
+        HANDLE = ctypes.c_void_p
 
 _JobObjectExtendedLimitInformation = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -34,6 +45,7 @@ class Job:
     def __init__(self):
         self.handle = None
         self._lock = threading.Lock()
+        self._groups = []       # macOS: the process groups added (pids of processes started with start_new_session)
         if os.name != "nt":
             return
         k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -51,6 +63,12 @@ class Job:
         self.handle = handle
 
     def add(self, pid):
+        if os.name != "nt":
+            with self._lock:
+                if self._groups is None:
+                    return False
+                self._groups.append(pid)
+            return True
         if not self.handle:
             return False
         proc = self._k.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
@@ -63,6 +81,18 @@ class Job:
 
     def kill(self):
         """Ends every process of the job and closes it (once, also when two threads ask at the same time)."""
+        if os.name != "nt":
+            with self._lock:
+                groups, self._groups = self._groups or [], None
+            for pid in groups:
+                try:
+                    if os.getpgid(pid) == pid:      # started in its own session: the whole group
+                        os.killpg(pid, signal.SIGKILL)
+                    else:
+                        os.kill(pid, signal.SIGKILL)
+                except OSError:      # already ended
+                    pass
+            return
         with self._lock:
             handle, self.handle = self.handle, None
         if not handle:

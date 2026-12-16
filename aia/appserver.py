@@ -10,6 +10,7 @@ params) for server requests (answer later with respond / respond_error), on_exit
 
 import itertools
 import json
+import os
 import subprocess
 import threading
 
@@ -36,7 +37,7 @@ class Client:
         self._stderr = []
         self.closed = False
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=cwd,
-                                     creationflags=creationflags)
+                                     creationflags=creationflags, start_new_session=os.name != "nt")
         threading.Thread(target=self._read, name="codex-read", daemon=True).start()
         threading.Thread(target=self._read_stderr, name="codex-stderr", daemon=True).start()
 

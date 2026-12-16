@@ -1,0 +1,22 @@
+{
+  "note": "Core tools the shell needs in the core hello answer (aia/actions.py REQUIRED_CORE_TOOLS); build-package.ps1 checks every core against it.",
+  "tools": [
+    "assemble_parts",
+    "context",
+    "find_parts",
+    "find_regions",
+    "locate_regions",
+    "paint_from_image",
+    "paint_regions",
+    "place",
+    "refine_regions",
+    "remove_parts",
+    "resize",
+    "resize_keep_walls",
+    "set_filament_colours",
+    "stretch_section",
+    "suggest_palettes",
+    "tune_params",
+    "undo"
+  ]
+}

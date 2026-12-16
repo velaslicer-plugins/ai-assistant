@@ -1,8 +1,12 @@
 {
   "id": "ai-assistant",
   "name": "@name",
-  "version": "0.4.12",
+  "version": "0.4.15",
   "api": 1,
+  "platforms": [
+    "win-x64",
+    "macos-arm64"
+  ],
   "author": "Vela Slicer.NET",
   "description": "@description",
   "strings": {
@@ -11,6 +15,9 @@
     "en": "i18n/en.json"
   },
   "entry": "main.py",
+  "dependencies": [
+    "anthropic==2.21.0"
+  ],
   "components": [
     {
       "type": "viewport-button@1",
