@@ -1,7 +1,7 @@
 {
   "id": "ai-assistant",
   "name": "@name",
-  "version": "0.4.15",
+  "version": "0.4.16",
   "api": 1,
   "platforms": [
     "win-x64",

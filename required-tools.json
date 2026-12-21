@@ -3,6 +3,7 @@
   "tools": [
     "assemble_parts",
     "context",
+    "cut_keep",
     "find_parts",
     "find_regions",
     "locate_regions",
@@ -16,6 +17,7 @@
     "set_filament_colours",
     "stretch_section",
     "suggest_palettes",
+    "symmetrize",
     "tune_params",
     "undo"
   ]

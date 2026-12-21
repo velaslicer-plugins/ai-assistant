@@ -351,5 +351,18 @@
   "show_details": "Show details",
   "hide_details": "Hide details",
   "models_whole_project": "Whole project ({0} models): assembling uses every plate",
-  "models_whole_project_title": "Assembling works on every part on every plate; the model chosen here does not matter."
+  "models_whole_project_title": "Assembling works on every part on every plate; the model chosen here does not matter.",
+  "action_symmetrize": "Make symmetric",
+  "action_cut_keep": "Cut, keep a region",
+  "arg_keep": "Half to keep",
+  "arg_view": "View",
+  "arg_region_z_mm": "Only this height (mm)",
+  "arg_check_only": "Check only",
+  "arg_planes": "Cuts (point → normal toward the kept part)",
+  "arg_line": "Cut line on the picture (pixels)",
+  "arg_views": "Views to draw",
+  "img_view": "View with a grid (the AI marks the cut line on it)",
+  "img_plan": "Cut plan (red: the cut line, green: the part kept)",
+  "brief_cut_pictures": "Drew {0} views with a grid for the AI to mark the cut line on (the model is not changed yet).",
+  "undo_two_steps": "Replacing the mesh and writing the paint are two steps: in the app press Ctrl+Z twice to undo (once if the model had no paint); the button above undoes both."
 }

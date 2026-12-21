@@ -351,5 +351,18 @@
   "show_details": "顯示詳情",
   "hide_details": "收起詳情",
   "models_whole_project": "整個工程（{0} 個模型）：拼裝用所有盤上的零件",
-  "models_whole_project_title": "拼裝作用於所有盤上的零件，這裡選哪個模型都沒有關係。"
+  "models_whole_project_title": "拼裝作用於所有盤上的零件，這裡選哪個模型都沒有關係。",
+  "action_symmetrize": "對稱化",
+  "action_cut_keep": "切割保留一部分",
+  "arg_keep": "保留哪一半",
+  "arg_view": "視圖",
+  "arg_region_z_mm": "只看這段高度（mm）",
+  "arg_check_only": "只檢查不改",
+  "arg_planes": "切面（點 → 朝保留部分的法向）",
+  "arg_line": "圖上的切割線（像素）",
+  "arg_views": "要畫的視圖",
+  "img_view": "帶網格的視圖（AI 在上面標切割線）",
+  "img_plan": "切割計畫（紅線是切割線，綠點是保留的部分）",
+  "brief_cut_pictures": "畫了 {0} 張帶網格的視圖，交給 AI 在圖上標切割線（還沒有改模型）。",
+  "undo_two_steps": "換網格和寫塗色是兩步：在軟體裡用 Ctrl+Z 復原要按兩次（模型原來沒塗色時一次）；點上面的按鈕一次復原完。"
 }

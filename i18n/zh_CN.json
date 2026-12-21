@@ -351,5 +351,18 @@
   "show_details": "显示详情",
   "hide_details": "收起详情",
   "models_whole_project": "整个工程（{0} 个模型）：拼装用所有盘上的零件",
-  "models_whole_project_title": "拼装作用于所有盘上的零件，这里选哪个模型都没有关系。"
+  "models_whole_project_title": "拼装作用于所有盘上的零件，这里选哪个模型都没有关系。",
+  "action_symmetrize": "对称化",
+  "action_cut_keep": "切割保留一部分",
+  "arg_keep": "保留哪一半",
+  "arg_view": "视图",
+  "arg_region_z_mm": "只看这段高度（mm）",
+  "arg_check_only": "只检查不改",
+  "arg_planes": "切面（点 → 朝保留部分的法向）",
+  "arg_line": "图上的切割线（像素）",
+  "arg_views": "要画的视图",
+  "img_view": "带网格的视图（AI 在上面标切割线）",
+  "img_plan": "切割计划（红线是切割线，绿点是保留的部分）",
+  "brief_cut_pictures": "画了 {0} 张带网格的视图，交给 AI 在图上标切割线（还没有改模型）。",
+  "undo_two_steps": "换网格和写涂色是两步：在软件里用 Ctrl+Z 撤销要按两次（模型原来没涂色时一次）；点上面的按钮一次撤完。"
 }

@@ -114,7 +114,16 @@ def _brief(tool, ai):
         objects = ((ai.get("data") or {}).get("objects")) or []
         plates = {o.get("plate") for o in objects if isinstance(o, dict) and o.get("plate") is not None}
         return {"key": "brief_context" if plates else "brief_context_one", "n": len(objects), "p": len(plates)}
+    if tool == "cut_keep" and ai.get("stage") == "pictures":
+        # the core's summary there is a request to the AI (mark the line on the pictures): the card says what happens
+        return {"key": "brief_cut_pictures", "n": len(ai.get("pictures") or []), "p": 0}
     return None
+
+
+def _undo_note(tool, ui):
+    """The line under a written card's undo button: symmetrize / cut_keep replace the mesh and write the paint, two steps
+    in the app, so Ctrl+Z is pressed twice there (the button undoes both; C-AI-001 30.4). "" for other tools."""
+    return "undo_two_steps" if tool in actions.TWO_STEP_UNDO and ui.get("undoable") else ""
 
 
 def _picture_url(path):
@@ -149,7 +158,7 @@ def _image_title(ctx, label):
 
 
 IMAGE_LABELS = ("compare", "front", "iso", "reference", "diff", "after", "overlay", "regions", "before", "hidden",
-                "regions_photo", "regions_view", "palettes", "palette")
+                "regions_photo", "regions_view", "palettes", "palette", "view", "plan")
 
 
 def _cfg(app):
@@ -626,6 +635,11 @@ class Conversation:
         if flow == "remove":
             self._ask_remove(rid, tool, args, shown)
             return
+        if flow == "preview" and not actions.writes(tool, args):
+            flow = None   # a check or pictures for the model (symmetrize check_only, cut_keep without a cut): nothing to ask
+            confirm = False
+        else:
+            confirm = actions.needs_confirmation(tool)
         if flow == "preview":
             mode, card = self._choose_mode(tool, shown, picture)
             if mode is None:
@@ -637,9 +651,8 @@ class Conversation:
             card = self.add("action", tool=tool, args=shown, image=picture, status="running", mode="preview", remembered=True)
             args = dict(args, mode="preview")
         else:
-            card = self.add("action", tool=tool, args=shown, image=picture,
-                            status="waiting" if actions.needs_confirmation(tool) else "running")
-            if actions.needs_confirmation(tool):
+            card = self.add("action", tool=tool, args=shown, image=picture, status="waiting" if confirm else "running")
+            if confirm:
                 decision, _ = self._wait(card["id"])
                 if decision != "run":
                     self.patch(card["id"], status="declined")
@@ -652,6 +665,7 @@ class Conversation:
             self.app.log("core failed: %r" % (ex,))
             result = {"ok": False, "error": {"code": "core_failed", "message": str(ex)}}
         ai, ui = actions.split(result)
+        ai = actions.tidy(tool, ai)
         self._show_result(card["id"], ai, ui)
         if ai.get("ok") and ui.get("stage") == "done" and ui.get("unused"):
             # the parts the assembly left over (D-PLG-006 29): the plugin asks the user itself
@@ -833,7 +847,7 @@ class Conversation:
             tool = next((it.get("tool") for it in self.items if it["id"] == card_id), None)
         self.patch(card_id, status="done" if ok else "failed", summary=summary, hint=hint, brief=_brief(tool, ai) if ok else None,
                    ask=ai.get("ask"), images=_card_images(ui) if ok else [],
-                   step=ui.get("step") or "", undoable=bool(ui.get("undoable")),
+                   step=ui.get("step") or "", undoable=bool(ui.get("undoable")), undo_note=_undo_note(tool, ui),
                    lines=ui.get("lines") or [] if ok else [], warnings=ui.get("warnings") or [] if ok else [])
         delay = self.app.overrides.get("auto_undo")   # tests only: seconds before the card's undo button is pressed
         if ok and ui.get("undoable") and delay is not None and delay is not False:
@@ -878,7 +892,8 @@ class Conversation:
                 self.app.log("card %s apply %s" % (card_id, "ok" if ai.get("ok") else "failed: %s" % code))
                 if ai.get("ok"):
                     self.patch(card_id, status="done", summary=ui.get("summary") or "", images=_card_images(ui) or card.get("images"),
-                               step=ui.get("step") or "", undoable=bool(ui.get("undoable")), ask=None)
+                               step=ui.get("step") or "", undoable=bool(ui.get("undoable")), ask=None,
+                               undo_note=_undo_note(card.get("tool"), ui))
                     self.notes.append(("applied", card, ui.get("summary") or ""))
                     if ui.get("unused"):
                         self._offer_remove(ui["unused"])

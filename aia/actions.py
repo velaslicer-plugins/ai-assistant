@@ -99,6 +99,60 @@ TOOLS = {
         "Make a hollow, thin-walled model (a cup, a vase, a box) narrower or wider across (X, Y) while its height and the thickness of its "
         "walls, bottom and handle stay as they are (e.g. the cup's bottom 5 cm across). A solid model is scaled across X and Y plainly and "
         "the result says so.", "preview"),
+    # Symmetrize and cut to keep a region (C-AI-001 30): both replace the part's mesh (and its paint) with one
+    # object.mesh_replace; check_only / cut_keep without planes or a line change nothing (no question card, see writes()).
+    "symmetrize": ("symmetrize", True, {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "object": {"type": "integer", "minimum": 0, "description": "Object index; leave out to use the selected object."},
+            "keep": {"type": "string", "enum": ["auto", "+x", "-x", "+y", "-y", "+z", "-z", "left", "right"],
+                     "description": "Which half to keep: auto (the cleaner half), a world side of the plane, or left / right "
+                                    "as seen in the app's view 'view'."},
+            "view": {"type": "string", "enum": ["front", "back", "left", "right"],
+                     "description": "With keep left / right: the app's view the user means (default front)."},
+            "region_z_mm": {"type": "array", "items": {"type": "number", "minimum": -10000, "maximum": 10000},
+                            "minItems": 2, "maxItems": 2,
+                            "description": "Only this height range (world mm) counts for finding the plane, e.g. above a base "
+                                           "that is not symmetric."},
+            "check_only": {"type": "boolean", "description": "Only report the mirror plane and the match; change nothing."},
+        }},
+        "Make a model mirror-symmetric: find its mirror plane and say how well the two sides match; if they match well "
+        "enough, keep one half and mirror it onto the other as one closed piece, the paint mirrored too. A model that is not "
+        "symmetric is refused and nothing changes. check_only only reports the plane and the match.", "preview"),
+    "cut_keep": ("cut-keep", True, {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "object": {"type": "integer", "minimum": 0, "description": "Object index; leave out to use the selected object."},
+            "planes": {"type": "array", "minItems": 1, "maxItems": 8,
+                       "items": {"type": "object", "additionalProperties": False, "required": ["point", "normal"],
+                                 "properties": {
+                                     "point": {"type": "array", "minItems": 3, "maxItems": 3,
+                                               "items": {"type": "number", "minimum": -10000, "maximum": 10000},
+                                               "description": "A point on the plane, world mm."},
+                                     "normal": {"type": "array", "minItems": 3, "maxItems": 3,
+                                                "items": {"type": "number", "minimum": -10000, "maximum": 10000},
+                                                "description": "Points toward the part to keep."}}},
+                       "description": "Cut planes; what is kept is on the normal's side of every plane."},
+            "line": {"type": "object", "additionalProperties": False, "required": ["view", "points", "keep_point"],
+                     "properties": {
+                         "view": {"type": "string", "enum": ["front", "back", "left", "right", "top", "bottom"]},
+                         "points": {"type": "array", "minItems": 2, "maxItems": 12,
+                                    "items": {"type": "array", "minItems": 2, "maxItems": 2,
+                                              "items": {"type": "number", "minimum": -100000, "maximum": 100000}},
+                                    "description": "The line's corners in pixels of that view's picture."},
+                         "keep_point": {"type": "array", "minItems": 2, "maxItems": 2,
+                                        "items": {"type": "number", "minimum": -100000, "maximum": 100000},
+                                        "description": "A pixel on the part to keep."}},
+                     "description": "A cut line on the picture of one view, as returned by this action without planes or line."},
+            "views": {"type": "array", "minItems": 1, "maxItems": 5,
+                      "items": {"type": "string", "enum": ["front", "back", "left", "right", "top"]},
+                      "description": "Without planes or line: which views to draw (default front and right)."},
+        }},
+        "Keep only a region of the model (e.g. only the head and neck): cut along one or several flat planes, close the cut "
+        "faces, remove the loose bits the cut leaves, put a level bottom cut on the bed and say whether the result stands. "
+        "The planes are given in world mm, or as a line drawn on a picture of the app's view: called with neither, it "
+        "returns the pictures (front and right by default, with a pixel grid) for you to read the line's points from. A "
+        "U-shaped line gives a flat bottom and two side cuts; what is kept must lie on the keep side of every cut.", "preview"),
     "place": ("place", True, {
         "type": "object", "additionalProperties": False, "required": ["action"],
         "properties": {
@@ -273,6 +327,9 @@ INSTRUCTIONS_ZH = """你是 3D 打印切片软件里的 AI 助手，帮用户调
 - resize：放大缩小模型（等比、只沿一个方向、或者改成多少毫米）。
 - stretch_section：把模型沿长轴的某一段拉长或缩短（例如剑刃加长 3 厘米），其余部分和颜色不变。用户说的是某个部位（例如剑柄）时，按上一次结果里的 zones 选 zone。用户说的是整个模型的总长（例如“剑总长改成 12 厘米”）时用 total_length_mm，不要自己算差值。
 - resize_keep_walls：空心薄壁的模型（杯子、花瓶、盒子）改宽窄，圆形的还能改高度（height_mm），杯壁、杯底、把手的厚度不变（例如“杯子底面直径改成 5 厘米”：target_mm 50、at bottom；“杯子高度改成 15 厘米”：height_mm 150）。壁上有图案（例如凸起的雪花）时，图案保持原来的大小和形状：变宽时图案之间的间距变大，加高时按原来的排法一排排补上图案。用户说直径、口径、宽度、高度且模型是空心的，或者要求“图案不要变形”“图案循环补上”时，都用它，不用 resize，也不要说要去建模软件里改。图案高度方向的整排数凑不到要的高度时，结果会说实际高度；用户要正好那个高度时带 exact_height。结果说看不出图案怎么重复时，问用户能不能只加长光壁（pattern_fill plain）。实心模型会回来说明原因；用户同意按普通缩放时再带 allow_plain 调用一次。
+- symmetrize：把左右（或前后）基本对称的模型做成严格对称：找对称面、说两边吻合多少；吻合够了就保留一半、镜像到另一半，拼成一个封闭的整体，涂色也跟着镜像。用户说“哪一半好就留哪一半”或没说时 keep 用 auto（自动留更干净的一半）；用户说“保留左半/右半”时 keep 给 left / right，并用 view 说明是从哪个方向看（默认正面）；底座不对称、只要上面对称时给 region_z_mm。用户只想知道对不对称时带 check_only（什么都不改，没有确认卡片）。不对称的模型会被拒绝并说明最好的面能对上多少：原样转告，不要换别的办法硬做。只支持一个零件的模型。
+- cut_keep：只保留模型的一部分（例如“只要头和脖子”）：按一个或几个平面切开，切口补平，删掉切下来的碎块，水平的底切面放到热床上，并说能不能站稳。用户说的是位置（例如“Z 30 毫米以上都不要”）时直接给 planes（世界坐标毫米，normal 指向要保留的一侧）。用户说的是部位或者形状（例如“沿脖子下面 U 形切”）时：先不带 planes 和 line 调用一次（什么都不改，没有确认卡片），结果会附上正面和右面的图，图上每 50 像素一条网格线、每 100 像素标数字；在其中一张图上读出切割线拐点的像素坐标和要保留部分里的一个点，再带 line（view、points、keep_point）调用。U 形线给三段（平的底和两条斜边）；保留的部分必须在每一刀的同一侧（凹的形状要分两次切）。预览里有一张计划图（红线是切割线、绿点是保留点），请用户核对是不是他要的那条线。说“站不稳”时原样告诉用户（要支撑、加底座或换个切法）。
+- symmetrize、cut_keep 写入后，在助手里撤销是一次（undo_step）；如果用户在软件里用 Ctrl+Z 撤销，要按两次（换网格和写涂色是两步；模型原来没涂色时一次）。
 - place：摆放模型（自动朝向、某个面朝下放平、居中、排开、按角度旋转）；同时要放到盘中间时加 center，一次做完。
 - tune_params：按用户想要的效果改打印参数（结实、光滑、省料、快、细节、不漏水）。
 - find_regions：把模型按部件分块并在几张图上标号，图片随结果给你看。两种用法：用户用话说要给某个部位上色（例如“把眼睛涂黑”）；用户附了参考照片要照着上色时带 image（照片路径），结果的第一张图左边是照片、右边是转到照片角度的模型和块号，photo 里有照片的主要颜色、各对应几号耗材，以及建议换哪几号耗材（proposal）。
@@ -314,7 +371,7 @@ find_regions 的块里还有：small_part（细小部件，已经单独和照片
 4. 调用一次 assemble_parts，把整个方案给全。看预览图：哪组放错边、转反了、高了低了，就改方案再调用一次；把握小（unsure、slid_down）的零件要看一眼。没能摆放的零件留在原处，要告诉用户。
 5. 拼好（stage done）后，有没用上的零件时插件自己用卡片问用户删除还是保留（默认删除），你不用再问，也不要调用 remove_parts；用户之后自己说要删掉剩下的零件时才调用 remove_parts。overlaps 里有零件互相插入时，螺纹和连接件处是正常的，其它地方用白话提醒一句。
 
-调用 paint_from_image、paint_regions、resize、resize_keep_walls、stretch_section、place、tune_params、assemble_parts 后，插件会用卡片上的按钮问用户“先看效果图，还是直接完成”，你不用自己再问；set_filament_colours 由卡片问用户是否同意；choose_colour_way 由卡片上的按钮问。
+调用 paint_from_image、paint_regions、resize、resize_keep_walls、stretch_section、symmetrize、cut_keep、place、tune_params、assemble_parts 后，插件会用卡片上的按钮问用户“先看效果图，还是直接完成”，你不用自己再问（symmetrize 带 check_only、cut_keep 不带 planes 和 line 时不改模型，不问）；set_filament_colours 由卡片问用户是否同意；choose_colour_way 由卡片上的按钮问。
 - 用户选了先看效果图：返回的 stage 是 preview，模型还没有改。告诉用户在卡片上看效果图，满意点“应用”，想改就点“修改”再说怎么改；不要说已经涂好了。
 - 用户之后在卡片上点的“应用”“修改”“取消”，会以“[插件消息]”开头附在用户下一条消息前面告诉你；你不能替用户点“应用”。
 - 用户点了“修改”并说了要求：分色把要求放进 hints，带上原来的参考图再调用一次 paint_from_image；其它动作带着新参数再调用一次同一个动作。
@@ -356,6 +413,24 @@ You cannot run commands, read or write files, use the network or control a print
   user wants that height exactly. When the result says the pattern has no clear repeat, ask whether only the plain wall may be
   lengthened (pattern_fill plain). A solid model comes back with the reason; call again with allow_plain only when the user
   agrees to plain scaling.
+- symmetrize: make a model that is almost mirror-symmetric exactly so: find the mirror plane and say how well the two sides
+  match; when they match well enough, keep one half and mirror it onto the other as one closed piece, the paint mirrored
+  too. keep auto (the cleaner half) unless the user says which half; "keep the left / right half" is keep left / right
+  with view the direction they look from (default front); region_z_mm when only a part above a base should count. When the
+  user only asks whether it is symmetric, use check_only (changes nothing, no confirmation card). A model that is not
+  symmetric is refused with how well the best plane matches: pass that on, do not force it another way. One-part models only.
+- cut_keep: keep only a region of the model (e.g. "only the head and neck"): cut along one or several planes, close the
+  cut faces, remove the loose bits, put a level bottom cut on the bed and say whether it stands. When the user gives a
+  position (e.g. "remove everything above Z 30 mm") give planes (world mm, normal toward the part to keep). When the user
+  names a part or a shape (e.g. "a U-shaped cut under the neck"): first call it without planes and line (changes nothing,
+  no confirmation card); the front and right pictures come with the result, with a grid line every 50 pixels and numbers
+  every 100; read the line's corner pixels and one pixel on the part to keep off one picture, then call again with line
+  (view, points, keep_point). A U-shaped line is three segments (flat bottom, two slanted sides); what is kept must lie on
+  the keep side of every cut (a concave region needs two cuts). The preview has a plan picture (red: the cut line, green:
+  the keep point): ask the user to check it is the line they mean. When it says the result does not stand, tell the user
+  as it is (supports, a base, or another cut).
+- After symmetrize or cut_keep was written, undo in the assistant is one step (undo_step); in the app Ctrl+Z has to be
+  pressed twice (replacing the mesh and writing the paint are two steps; once when the model had no paint).
 - place: place the model (automatic orientation, lay flat on a face, centre, arrange, rotate by degrees); add center to also
   move it to the middle of the plate in the same step.
 - tune_params: change print settings for what the user wants (stronger, smoother, less filament, faster, finer, watertight).
@@ -493,8 +568,8 @@ without one, the project's own photos and cover serve), go in this order:
    when the user later asks to delete leftover parts. Overlaps at threads and connectors are normal; mention others in
    plain words.
 
-After you call paint_from_image, paint_regions, resize, resize_keep_walls, stretch_section, place, tune_params or assemble_parts the plugin asks the user with buttons on a card: preview first, or finish directly. Do not
-ask this yourself. For set_filament_colours the card asks the user to agree; choose_colour_way asks with buttons on its card.
+After you call paint_from_image, paint_regions, resize, resize_keep_walls, stretch_section, symmetrize, cut_keep, place, tune_params or assemble_parts the plugin asks the user with buttons on a card: preview first, or finish directly. Do not
+ask this yourself (symmetrize with check_only and cut_keep without planes or line change nothing and ask nothing). For set_filament_colours the card asks the user to agree; choose_colour_way asks with buttons on its card.
 - Preview: the result has stage "preview" and nothing was written. Tell the user to look at the preview on the card, press
   Apply when it is right or Modify to say what to change. Do not say the model is painted.
 - What the user later presses on the card (Apply, Modify, Cancel) comes to you as a note starting with "[plugin]" before
@@ -533,7 +608,8 @@ CORE_TOOL = {"model_context": "context", "paint_from_image": "paint_from_image",
              "set_filament_colours": "set_filament_colours", "refine_regions": "refine_regions",
              "locate_regions": "locate_regions", "suggest_palettes": "suggest_palettes",
              "choose_colour_way": "printer_filaments",
-             "find_parts": "find_parts", "assemble_parts": "assemble_parts", "remove_parts": "remove_parts"}
+             "find_parts": "find_parts", "assemble_parts": "assemble_parts", "remove_parts": "remove_parts",
+             "symmetrize": "symmetrize", "cut_keep": "cut_keep"}
 
 
 # the assembly actions (D-PLG-006 29): they work on the whole project, never on the model selected in the list
@@ -667,12 +743,41 @@ def _check_value(key, p, value):
 
 # actions whose "object" means "work on this model" (tune_params' object means "only this object"; place arrange takes all)
 # (paint_regions is not: it paints the regions of the last find_regions, whatever is selected by then)
-OBJECT_DEFAULT = ("paint_from_image", "find_regions", "resize", "resize_keep_walls", "stretch_section", "place")
+OBJECT_DEFAULT = ("paint_from_image", "find_regions", "resize", "resize_keep_walls", "stretch_section", "place",
+                  "symmetrize", "cut_keep")
 
 
 def takes_object(tool, args):
     """Whether the selected model is filled in as this call's object (the model gave none)."""
     return tool in OBJECT_DEFAULT and "object" not in args and not (tool == "place" and args.get("action") == "arrange")
+
+
+def writes(tool, args):
+    """Whether this call of a preview-flow action may change the model. symmetrize with check_only and cut_keep without
+    planes or a line only report / return pictures for the model (C-AI-001 30): no "preview or direct" question for them."""
+    if tool == "symmetrize":
+        return not args.get("check_only")
+    if tool == "cut_keep":
+        return bool(args.get("planes") or args.get("line"))
+    return True
+
+
+def tidy(tool, ai):
+    """The model's part of a result, with what the core says there that does not fit the call: the core answers a
+    symmetrize check (check_only) with the same "pictures" stage as cut_keep's grid pictures, and its next step about
+    marking a cut line on pictures (core 8bdcd5d): a check gets its own next step instead."""
+    if tool == "symmetrize" and isinstance(ai, dict) and ai.get("ok") and ai.get("stage") == "pictures":
+        ai = dict(ai, stage="checked",
+                  next="Only a check: nothing was changed. Tell the user the mirror plane and how well the two sides match in "
+                       "plain words; call symmetrize again without check_only only when the user wants it made symmetric.")
+        if not ai.get("pictures"):
+            ai.pop("pictures", None)
+    return ai
+
+
+# actions that replace a part's mesh and write its paint: the app records two steps, so Ctrl+Z is pressed twice (the
+# card's undo button and undo_step undo both at once; C-AI-001 30.4)
+TWO_STEP_UNDO = ("symmetrize", "cut_keep")
 
 
 def needs_confirmation(tool):
@@ -838,9 +943,23 @@ def shown_args(args):
                        for gr in out["plan"].get("groups") or [] if isinstance(gr, dict)]
     if isinstance(out.get("objects"), list):
         out["objects"] = ["#" + str(o) for o in out["objects"]]
+    if isinstance(out.get("planes"), list):
+        # one line per cut: "(x, y, z) → (a, b, c)", the normal pointing at the part to keep
+        out["planes"] = ["(" + ", ".join(_num(v) for v in p.get("point") or []) + ") → (" +
+                         ", ".join(_num(v) for v in p.get("normal") or []) + ")" for p in out["planes"] if isinstance(p, dict)]
+    if isinstance(out.get("line"), dict):
+        ln = out["line"]
+        out["line"] = (str(ln.get("view") or "") + ": " + " – ".join("(" + ", ".join(_num(v) for v in pt) + ")"
+                                                                   for pt in ln.get("points") or [] if isinstance(pt, list)) +
+                       " | ✓ (" + ", ".join(_num(v) for v in ln.get("keep_point") or []) + ")")
     if isinstance(out.get("from_printer"), list):
         out["from_printer"] = [str(n) for n in out["from_printer"]]
     return out
+
+
+def _num(v):
+    """A number as the card lists it (no trailing .0)."""
+    return ("%g" % v) if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v)
 
 
 def declined(reason):

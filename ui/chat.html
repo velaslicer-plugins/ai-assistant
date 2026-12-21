@@ -196,6 +196,8 @@
           var ur = el('div', 'row'), ub = el('button', '', t('undo_this'));
           ub.onclick = function () { ub.disabled = true; post({ type: 'undo', card: it.id }); };
           ur.appendChild(ub); e.appendChild(ur);
+          // symmetrize / cut_keep: the app records two steps, Ctrl+Z is pressed twice there (C-AI-001 30.4)
+          if (it.undo_note && T[it.undo_note]) e.appendChild(el('div', 'note', t(it.undo_note)));
         }
         break;
       case 'refused': e = el('div', 'msg refused', t('refused_' + it.reason)); break;

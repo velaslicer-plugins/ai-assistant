@@ -46,15 +46,16 @@ class ActionTests(unittest.TestCase):
         self.assertEqual({"model_context", "paint_from_image", "undo_step", "resize", "stretch_section", "place", "tune_params",
                           "find_regions", "paint_regions", "resize_keep_walls", "set_filament_colours", "refine_regions",
                           "locate_regions", "suggest_palettes", "choose_colour_way",
-                          "find_parts", "assemble_parts", "remove_parts"}, names)
+                          "find_parts", "assemble_parts", "remove_parts", "symmetrize", "cut_keep"}, names)
         self.assertEqual({"context", "paint-from-image", "undo", "resize", "stretch-section", "place", "tune-params",
                           "find-regions", "paint-regions", "resize-keep-walls", "set-filament-colours", "refine-regions",
                           "locate-regions", "suggest-palettes", "printer-filaments", "find-parts", "assemble-parts",
-                          "remove-parts"},
+                          "remove-parts", "symmetrize", "cut-keep"},
                          {actions.core_command(n) for n in names})
         self.assertFalse(actions.needs_confirmation("find_regions"))
         self.assertIsNone(actions.flow("find_regions"))
-        for name in ("paint_from_image", "resize", "stretch_section", "place", "tune_params", "paint_regions", "resize_keep_walls"):
+        for name in ("paint_from_image", "resize", "stretch_section", "place", "tune_params", "paint_regions", "resize_keep_walls",
+                     "symmetrize", "cut_keep"):
             self.assertTrue(actions.needs_confirmation(name))
             self.assertEqual("preview", actions.flow(name))
         self.assertFalse(actions.needs_confirmation("model_context"))
